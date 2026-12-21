@@ -822,7 +822,7 @@ export function registerStorm(pi, { exec = execFile, now = Date.now, release = R
       const installed = (await configCall(ctx, ['--version'])).trim();
       if (running !== installed) components.push(['Installed', installed, null, 'Exit → strm ai → Resume previous sessions']);
       const { effective: settings } = await jsonTool(ctx, ['config']);
-      if (dictation) components.push(['Voice', dictation(), null,
+      if (dictation) components.push(['Voice', dictation.status(), null,
         process.env.STORM_VOICE_F8 === 'storm' ? 'F8 Dictate · F9 Hey Storm' : 'F9 Hey Storm']);
       const info = {
         update: 'Storm status',
@@ -1056,8 +1056,8 @@ export function registerStorm(pi, { exec = execFile, now = Date.now, release = R
     if (focus && (focus.length > 36 || !/^(?:any|(?:epic +)?#?[1-9]\d{0,9})$/i.test(focus) ||
         Number(focus.match(/\d+$/)?.[0]) > 0xffffffff))
       return notice(ctx, 'Usage: /auto epic 123 | /auto any', 'error');
-    // Give the native session exclusive use of the tty, not the chat transcript.
-    const ok = await ctx.ui.custom((ui, _theme, _keys, done) => {
+    // Stop capture before handing the tty to Auto, including its read-only viewer.
+    const ok = await dictation.duringAuto(ctx, () => ctx.ui.custom((ui, _theme, _keys, done) => {
       setImmediate(async () => {
         try {
           const success = await ui.suspend(() => new Promise(resolve => {
@@ -1071,7 +1071,7 @@ export function registerStorm(pi, { exec = execFile, now = Date.now, release = R
         }
       });
       return { render: () => [], invalidate() {} };
-    });
+    }));
     if (!ok) notice(ctx, 'Auto session unavailable · check board setup and pickup status', 'error');
   } });
   pi.registerCommand('activity', { description: 'Current turn reasoning and commands', handler: async (_args, ctx) => activity(ctx) });

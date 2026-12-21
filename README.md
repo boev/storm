@@ -159,7 +159,9 @@ Storm checks for compatible OpenWhispr files first. If anything is missing, revi
 
 **F8 · Dictate** stays with your existing app by default. To dictate in Storm, release any global F8 binding yourself and select **Storm offline draft**. Press F8 in the chat, wait for **Listening**, speak once and pause. Storm inserts an editable draft at the cursor. Press F8 again to cancel before insertion. Only you submit the draft.
 
-**F9 · Hey Storm** toggles hands-free chat. Confirm to start, or type `/heystorm on` in the target chat. Wait for **listening**, then say **“Hey Storm, what is two plus two? Radio over.”** Pause and say **“Hey Storm, add one. Radio over.”** No restart between messages. F9 or `/heystorm off` stops the background mic. Ctrl+C, Ctrl+Z, switching sessions and closing the chat also stop it. New chats start off.
+**F9 · Hey Storm** starts off. Press F9 and confirm, or type `/heystorm on` in the chat you want. Saying the wake phrase alone cannot turn on the microphone. Only one Storm chat per Linux user can listen. Activating a second chat stops the first before the second starts. Changing terminal focus alone does not move the microphone.
+
+Wait for **Ready**, then say **“Hey Storm, what is two plus two? Radio over.”** Pause and say **“Hey Storm, add one. Radio over.”** F9 or `/heystorm off` stops listening. So do Ctrl+C, Ctrl+Z, switching sessions, closing the chat and entering `/auto`. Auto never listens. Returning to the chat does not restart the mic.
 
 In **Config**, search for `voice.` and type your own `voice.wake` and `voice.close` phrases. Defaults: **Hey Storm** and **Radio over**. Use letters and digits with single spaces, up to 64 characters each. Avoid common words and overlapping phrases. Relaunch the chat to use changes. `/heystorm` shows the active pair. Say **“cancel”** on its own or immediately before the closing phrase to discard a message.
 
@@ -169,9 +171,9 @@ While listening, the default **Hey Storm** also accepts similar transcriptions s
 
 The mic line above the editor is steady when ready and moves with speech. **Transcribing** runs locally. **Sending** hands text to this chat. **Submitted** means the handoff is still pending; **Sent** or **Queued** means the chat accepted it. F9 stops the mic and removes the line.
 
-Pauses and “over” alone do not send. Say “cancel” separately to discard an open message. After a pause of at least 0.8 seconds, a fresh “Hey Storm” replaces any unfinished message. Pause at least once every 30 seconds. Thirty seconds of silence discards an unfinished message but leaves the mic on. `/heystorm` shows status and the message count. An assistant request to start requires confirmation.
+Pauses and “over” alone do not send. Say “cancel” separately to discard an open message. After a pause of at least 0.8 seconds, a fresh “Hey Storm” replaces any unfinished message. Pause at least once every 30 seconds. **30 seconds of silence** discards unfinished speech and turns the mic off until you activate it again. `/heystorm` shows status and the message count. An assistant request to start requires confirmation.
 
-Both modes require Linux x86-64, Bubblewrap, `setpriv` and PipeWire `pw-record`. Installation also uses `curl`. F8 and F9 share one local voice pack and cannot listen at the same time.
+Both modes require Linux x86-64, Bubblewrap, `setpriv` and PipeWire `pw-record`. Installation also uses `curl`. Storm’s F8 and F9 share one local voice pack and cannot listen at the same time. F8 never takes the mic from another chat.
 
 </details>
 

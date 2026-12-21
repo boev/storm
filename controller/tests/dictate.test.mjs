@@ -18,7 +18,7 @@ function session(wake = 'Hey Storm', close = 'Radio over', voice = {}) {
     },
     onTerminalInput: listener => { input = listener; return () => { input = undefined; }; },
   } };
-  const status = registerDictation({
+  const { status, duringAuto } = registerDictation({
     sendUserMessage: async (text, options) => {
       messages.push({ text, options, model: ctx.model?.name });
       if (ctx.reject) throw new Error('dropped');
@@ -30,11 +30,12 @@ function session(wake = 'Hey Storm', close = 'Radio over', voice = {}) {
   }, (send, finish, env) => {
     const job = { send, finish, env, stopped: false };
     jobs.push(job);
-    return () => { job.stopped = true; };
+    return () => { job.stopped = true; return job.closed; };
   }, undefined, { STORM_VOICE_WAKE: wake, STORM_VOICE_CLOSE: close, ...voice });
   const event = name => events[name]({}, ctx);
   event('session_start');
-  return { ctx, jobs, notices, messages, status, event, draft: () => draft, setDraft: (text, at = text.length) => { draft = text; cursor = at; },
+  return { ctx, jobs, notices, messages, status, event, auto: run => duringAuto(ctx, run),
+    draft: () => draft, setDraft: (text, at = text.length) => { draft = text; cursor = at; },
     screen: () => rows.join('\n'), shortcut: (name = 'f9') => shortcuts[name]?.(ctx), shortcuts, conflicts,
     key: data => input?.(data), tool: mode => tool('test', { mode }, undefined, undefined, ctx),
     submit: (text, source = 'interactive') => events.input({ source, text }, ctx) };
@@ -76,6 +77,71 @@ test('RPC, subagents, quoted commands and stale confirmations cannot start the m
   assert.equal(s.jobs.length, 1);
   await s.tool('off');
   assert.ok(s.jobs[0].stopped);
+});
+
+test('Auto waits for capture to close, rejects activation and returns with voice off', async () => {
+  const s = session('Hey Storm', 'Radio over', { STORM_VOICE_F8: 'storm' });
+  s.submit('/heystorm on');
+  const [job] = s.jobs;
+  job.send('listening');
+  let close, entered = false;
+  job.closed = new Promise(resolve => { close = resolve; });
+  s.ctx.ui.confirm = async () => assert.fail('Auto must not offer voice activation');
+  const auto = s.auto(async () => {
+    entered = true;
+    assert.equal(s.status(), 'off');
+    assert.equal(s.screen(), '');
+    await s.shortcut('f9');
+    await s.shortcut('f8');
+    await s.tool('on');
+    s.submit('/heystorm on');
+    job.send('question stale');
+    return false;
+  });
+  assert.ok(job.stopped);
+  await Promise.resolve();
+  assert.equal(entered, false);
+  close();
+  assert.equal(await auto, false);
+  assert.ok(entered);
+  assert.equal(s.status(), 'off');
+  assert.equal(s.jobs.length, 1);
+  assert.deepEqual(s.messages, []);
+  s.submit('/heystorm on');
+  assert.equal(s.jobs.length, 2);
+});
+
+test('Auto cancels pending confirmations even when the viewer fails to open', async () => {
+  const s = session();
+  let confirm;
+  s.ctx.ui.confirm = () => new Promise(resolve => { confirm = resolve; });
+  const activation = s.shortcut();
+  await assert.rejects(s.auto(async () => { throw new Error('unavailable'); }), /unavailable/);
+  confirm(true);
+  await activation;
+  assert.equal(s.jobs.length, 0);
+  s.submit('/heystorm on');
+  assert.equal(s.jobs.length, 1);
+});
+
+test('handoff and silence discard unfinished speech and never reactivate a chat', () => {
+  for (const reason of ['replaced', 'idle']) {
+    const s = session();
+    s.submit('/heystorm on');
+    const [job] = s.jobs;
+    job.send('listening');
+    job.send('pending');
+    job.send(reason);
+    job.send('question old turn');
+    job.send('listening');
+    assert.ok(job.stopped);
+    assert.deepEqual(s.messages, []);
+    assert.equal(s.status(), 'off');
+    assert.equal(s.screen(), '');
+    assert.match(s.notices.at(-1), reason === 'idle' ? /silence/ : /another chat/);
+    s.submit('/heystorm on');
+    assert.equal(s.jobs.length, 2);
+  }
 });
 
 test('F8 ownership is opt-in and one utterance is inserted at the OMP editor caret', async () => {

@@ -5,7 +5,6 @@ const usage = '/heystorm on | off';
 const flat = '──────────';
 const migration = `F8 · Dictate draft · F9 · Hey Storm · ${usage}`;
 const display = text => text.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim();
-const local = ctx => ctx.hasUI && ctx.mode === 'tui' && ctx.agent?.kind !== 'sub';
 const voiceKeys = ['STORM_VOICE_WAKE', 'STORM_VOICE_CLOSE', 'STORM_VOICE_MODEL', 'STORM_VOICE_LANGUAGE', 'STORM_VOICE_MICROPHONE'];
 
 function capture(receive, finish, selectedEnv) {
@@ -18,13 +17,18 @@ function capture(receive, finish, selectedEnv) {
   child.once('error', () => finish('Could not launch local dictation.'));
   child.once('close', code => finish(code === 0 ? '' : 'Local dictation failed. Check Bubblewrap, PipeWire and Whisper.'));
   // The worker watches this pipe even while loading and decoding. EOF also covers a crashed TUI.
-  return () => child.stdin.destroy();
+  const closed = new Promise(resolve => child.once('close', resolve));
+  return () => {
+    child.stdin.destroy();
+    return closed;
+  };
 }
 
 export function registerDictation(pi, start = capture, wrap = text => [text], env = process.env) {
   const { STORM_VOICE_WAKE: wake, STORM_VOICE_CLOSE: close } = env;
   const pattern = wake && close ? `${wake} … ${close}` : 'Voice phrases unavailable';
-  let active, generation = 0, pending;
+  let active, generation = 0, pending, auto = false, closing;
+  const local = ctx => !auto && ctx.hasUI && ctx.mode === 'tui' && ctx.agent?.kind !== 'sub';
   const phase = job => job.wave ? 'Speaking' : job.phase;
   const status = mode => {
     const job = active && (!mode || active.mode === mode) ? active : undefined;
@@ -65,12 +69,24 @@ export function registerDictation(pi, start = capture, wrap = text => [text], en
     const job = active;
     active = undefined;
     clearTimeout(job?.timer);
-    job?.cancel?.();
+    if (job?.cancel) closing = job.cancel();
     job?.unsubscribe?.();
   };
   const off = (_event, ctx) => {
     stop();
     if (local(ctx)) show(ctx);
+  };
+  const duringAuto = async (ctx, run) => {
+    if (auto) return false;
+    auto = true;
+    try {
+      stop();
+      show(ctx);
+      await closing;
+      return await run();
+    } finally {
+      auto = false;
+    }
   };
   const stopChat = ctx => {
     if (active?.mode === 'chat' || pending) stop();
@@ -141,6 +157,11 @@ export function registerDictation(pi, start = capture, wrap = text => [text], en
     const receive = line => {
       if (active !== job) return;
       if (line.startsWith('error ')) return finish(line.slice(6));
+      if (line === 'replaced' || line === 'idle') {
+        finish();
+        ctx.ui.notify(line === 'replaced' ? 'Microphone moved to another chat.' : 'Hey Storm off · 30 seconds of silence', 'info');
+        return;
+      }
       if (!local(ctx) || ctx.sessionManager.getSessionId() !== job.session) {
         return finish('Dictation stopped because the active chat changed.');
       }
@@ -208,7 +229,7 @@ export function registerDictation(pi, start = capture, wrap = text => [text], en
     pending = confirmation;
     try {
       const ok = await ctx.ui.confirm('Start Hey Storm?',
-        `Background mic · local Whisper → current chat · ${pattern} · F9 stops`);
+        `Background mic moves to this chat · local Whisper → current chat model · ${pattern} · F9 stops · off after 30 seconds of silence`);
       if (pending !== confirmation) return;
       pending = undefined;
       if (ok && !signal?.aborted && confirmation.generation === generation && local(ctx)
@@ -262,7 +283,7 @@ export function registerDictation(pi, start = capture, wrap = text => [text], en
   } });
   pi.registerTool({
     name: 'heystorm', label: 'Hey Storm', loadMode: 'essential',
-    description: 'Check Hey Storm or turn it on or off only at the user’s request. Background microphone with confirmation. Local Whisper sends text between the configured voice.wake and voice.close phrases to the current chat model. F8 Dictate is a separate one-utterance draft inserted into the OMP editor.',
+    description: 'Check Hey Storm or turn it on or off only at the user’s request. Confirmation moves the microphone to this chat. Local Whisper sends text between voice.wake and voice.close to the current model. Auto and 30 seconds of silence stop listening. F8 Dictate is a separate draft.',
     parameters: pi.typebox.Type.Unsafe({ type: 'object', additionalProperties: false,
       properties: { mode: { type: 'string', enum: ['on', 'off'] } } }),
     async execute(_id, input, signal, _update, ctx) {
@@ -273,5 +294,5 @@ export function registerDictation(pi, start = capture, wrap = text => [text], en
       return answer(`Hey Storm ${status('chat')}`);
     },
   });
-  return status;
+  return { status, duringAuto };
 }

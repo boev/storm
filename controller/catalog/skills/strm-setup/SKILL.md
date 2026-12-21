@@ -35,7 +35,7 @@ Use Normal for work that needs the person's input. Humanless lets the agent expl
 
 On Linux x86-64, use **Config → Voice settings** for the shared offline Whisper model, language, microphone, F8 behavior and F9 phrases. Check readiness first. Reuse verified OpenWhispr files; let the person confirm the displayed size before downloading missing files. Restart the chat after changing settings. Never change global shortcuts or start a microphone without a request.
 
-F8 stays external by default. With **Storm offline draft** selected, F8 inserts one utterance into the editor without sending. Press it again to cancel. F9 toggles hands-free chat after confirmation. `/heystorm` shows status and the active phrases; `/heystorm off` stops listening. Hands-free chat sends completed speech as text to the active chat model, which may be remote.
+F8 stays external by default. With **Storm offline draft** selected, F8 inserts one utterance into the editor without sending. Press it again to cancel. Hey Storm starts off. F9 with confirmation or an interactive `/heystorm on` moves the microphone to this chat and stops any other Storm listener for this Linux user. `/heystorm` shows status and the active phrases. `/heystorm off`, switching sessions, entering Auto or 30 seconds of silence stops listening. Never restart it automatically. Hands-free chat sends completed speech as text to the active chat model, which may be remote.
 
 ## Add a skill
 

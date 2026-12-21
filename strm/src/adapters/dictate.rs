@@ -2,7 +2,11 @@
 use std::{
     env,
     io::{self, IsTerminal, Read, Write},
-    os::fd::AsFd,
+    os::{
+        fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
+        unix::net::UnixStream,
+    },
+    path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::mpsc,
     thread,
@@ -10,8 +14,9 @@ use std::{
 };
 
 use rustix::{
-    event::{poll, PollFd, PollFlags, Timespec},
-    fs::{fcntl_getfl, fcntl_setfl, OFlags},
+    event::{eventfd, poll, EventfdFlags, PollFd, PollFlags, Timespec},
+    fs::{fcntl_getfl, fcntl_setfl, flock, fstat, inotify, FlockOperation, OFlags},
+    io::Errno,
     process::{self, Resource, Rlimit},
 };
 
@@ -24,6 +29,9 @@ const MIN_VOICED: usize = 8;
 #[derive(Debug)]
 enum Failure {
     Stop,
+    Replaced,
+    Busy,
+    Idle,
     Timeout,
     Backlog,
     Clipped,
@@ -69,6 +77,85 @@ impl Mode {
     }
 }
 
+// One lock per PipeWire user, independent of chat, workspace and XDG overrides.
+// A new chat wakes the old worker's cancellation polls, never signals a saved PID.
+struct Owner<'a> {
+    _lock: OwnedFd,
+    control: BorrowedFd<'a>,
+    revoked: OwnedFd,
+    idle: OwnedFd,
+}
+
+impl<'a> Owner<'a> {
+    fn claim(root: &Path, mode: Mode, control: BorrowedFd<'a>) -> Result<Self> {
+        use super::files::SystemFiles;
+        let unavailable = |_| Failure::Unavailable;
+        // Don't let a third activation race the handoff or miss the new watch.
+        let _handoff = SystemFiles::blocking_lock(&root.join("handoff")).map_err(unavailable)?;
+        let mut stop = [PollFd::new(&control, PollFlags::IN)];
+        if poll(&mut stop, Some(&Timespec::default())).map_err(|_| Failure::Unavailable)? != 0 {
+            return Err(Failure::Stop);
+        }
+        let lock = SystemFiles::open_lock(&root.join("capture")).map_err(unavailable)?;
+        if fstat(&lock).map_err(|_| Failure::Unavailable)?.st_nlink != 1 {
+            return Err(Failure::Unavailable);
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut requested = false;
+        loop {
+            match flock(&lock, FlockOperation::NonBlockingLockExclusive) {
+                Ok(()) => break,
+                Err(Errno::WOULDBLOCK) => {
+                    if mode == Mode::Draft || Instant::now() >= deadline {
+                        return Err(Failure::Busy);
+                    }
+                    if !requested {
+                        rustix::io::write(&lock, b"!").map_err(|_| Failure::Unavailable)?;
+                        requested = true;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => return Err(Failure::Unavailable),
+            }
+        }
+        let revoked =
+            inotify::init(inotify::CreateFlags::CLOEXEC).map_err(|_| Failure::Unavailable)?;
+        inotify::add_watch(
+            &revoked,
+            format!("/proc/self/fd/{}", lock.as_raw_fd()),
+            inotify::WatchFlags::MODIFY,
+        )
+        .map_err(|_| Failure::Unavailable)?;
+        Ok(Self {
+            _lock: lock,
+            control,
+            revoked,
+            idle: eventfd(0, EventfdFlags::CLOEXEC).map_err(|_| Failure::Unavailable)?,
+        })
+    }
+
+    // Hashing a cold voice pack can take seconds. Never let a superseded
+    // request finish verification and take the microphone back. This worker
+    // is a single-use process: cancellation exits it without waiting on I/O.
+    fn verify<T: Send + 'static>(&self, check: impl FnOnce() -> T + Send + 'static) -> Result<T> {
+        let (wait, done) = UnixStream::pair().map_err(|_| Failure::Unavailable)?;
+        let task = thread::Builder::new()
+            .spawn(move || {
+                let result = check();
+                drop(done);
+                result
+            })
+            .map_err(|_| Failure::Unavailable)?;
+        ready(
+            self,
+            &wait,
+            PollFlags::IN,
+            Instant::now() + Duration::from_secs(70),
+        )?;
+        task.join().map_err(|_| Failure::Unavailable)
+    }
+}
+
 struct Settings {
     model: String,
     language: String,
@@ -93,9 +180,9 @@ fn settings() -> Result<Settings> {
     if !crate::core::voice::valid_language(&language) {
         return Err(Failure::Unavailable);
     }
-    let mode = match setting("STORM_VOICE_MODE", "chat")?.as_str() {
-        "chat" => Mode::Chat,
-        "draft" => Mode::Draft,
+    let mode = match env::var("STORM_VOICE_MODE").as_deref() {
+        Ok("chat") => Mode::Chat,
+        Ok("draft") => Mode::Draft,
         _ => return Err(Failure::Unavailable),
     };
     let microphone = setting("STORM_VOICE_MICROPHONE", "default")?;
@@ -114,10 +201,12 @@ fn settings() -> Result<Settings> {
     })
 }
 
-fn decoder(settings: &Settings) -> Result<(Process, ChildStdout)> {
+fn decoder(owner: &Owner, settings: &Settings) -> Result<(Process, ChildStdout)> {
     let home = env::home_dir().ok_or(Failure::Unavailable)?;
-    let (engine, weights) =
-        super::voice_pack::resolve(&home, &settings.model).map_err(|_| Failure::VoicePack)?;
+    let model = settings.model.clone();
+    let (engine, weights) = owner
+        .verify(move || super::voice_pack::resolve(&home, &model))?
+        .map_err(|_| Failure::VoicePack)?;
     if !engine.is_file() || !weights.is_file() {
         return Err(Failure::VoicePack);
     }
@@ -201,10 +290,11 @@ fn recorder(target: Option<&str>) -> Result<(Process, ChildStdout)> {
 }
 
 // Always observe cancellation before accepting audio or returning a message.
-fn ready(pipe: &impl AsFd, event: PollFlags, deadline: Instant) -> Result<()> {
-    let control = io::stdin();
+fn ready(owner: &Owner, pipe: &impl AsFd, event: PollFlags, deadline: Instant) -> Result<()> {
     let mut fds = [
-        PollFd::new(&control, PollFlags::IN),
+        PollFd::new(&owner.control, PollFlags::IN),
+        PollFd::new(&owner.revoked, PollFlags::IN),
+        PollFd::new(&owner.idle, PollFlags::IN),
         PollFd::new(pipe, event),
     ];
     let timeout = Timespec::try_from(deadline.saturating_duration_since(Instant::now()))
@@ -215,15 +305,21 @@ fn ready(pipe: &impl AsFd, event: PollFlags, deadline: Instant) -> Result<()> {
     if !fds[0].revents().is_empty() {
         return Err(Failure::Stop);
     }
+    if !fds[1].revents().is_empty() {
+        return Err(Failure::Replaced);
+    }
+    if !fds[2].revents().is_empty() {
+        return Err(Failure::Idle);
+    }
     Ok(())
 }
 
-fn reply(worker: &mut ChildStdout) -> Result<String> {
+fn reply(owner: &Owner, worker: &mut ChildStdout) -> Result<String> {
     let deadline = Instant::now() + Duration::from_secs(70);
     let mut bytes = vec![];
     let mut block = [0; 1024];
     while bytes.len() < 16_384 {
-        ready(worker, PollFlags::IN, deadline)?;
+        ready(owner, worker, PollFlags::IN, deadline)?;
         let n = worker.read(&mut block).map_err(|_| Failure::Unavailable)?;
         if n == 0 {
             return Err(Failure::Unavailable);
@@ -343,7 +439,11 @@ impl Meter {
     }
 }
 
-fn capture(mut stream: ChildStdout, phrases: mpsc::SyncSender<(Instant, Vec<u8>)>) -> Result<()> {
+fn capture(
+    owner: &Owner,
+    mut stream: ChildStdout,
+    phrases: mpsc::SyncSender<(Instant, Vec<u8>)>,
+) -> Result<()> {
     let mut deadline = Instant::now() + WINDOW;
     let mut phrase = Phrase::default();
     let mut frame = [0; FRAME];
@@ -352,7 +452,7 @@ fn capture(mut stream: ChildStdout, phrases: mpsc::SyncSender<(Instant, Vec<u8>)
     loop {
         let mut filled = 0;
         while filled < FRAME {
-            ready(&stream, PollFlags::IN, deadline)?;
+            ready(owner, &stream, PollFlags::IN, deadline)?;
             let n = stream
                 .read(&mut frame[filled..])
                 .map_err(|_| Failure::Unavailable)?;
@@ -364,6 +464,12 @@ fn capture(mut stream: ChildStdout, phrases: mpsc::SyncSender<(Instant, Vec<u8>)
         let now = Instant::now();
         deadline = now + WINDOW;
         let audio = window.push(&mut phrase, &frame);
+        if window.idle == WINDOW_FRAMES {
+            // Interrupt an in-flight decode too, so the recorder closes now.
+            rustix::io::write(&owner.idle, &1u64.to_ne_bytes())
+                .map_err(|_| Failure::Unavailable)?;
+            return Err(Failure::Idle);
+        }
         if let Some(level) = meter.sample(&phrase) {
             writeln!(io::stdout().lock(), "level {level}").map_err(|_| Failure::Stop)?;
         }
@@ -383,7 +489,7 @@ fn draft_frame(phrase: &mut Phrase, frame: &[u8; FRAME]) -> Result<Option<Vec<u8
     Ok(complete.then(|| std::mem::take(phrase).pcm))
 }
 
-fn capture_draft(mut stream: ChildStdout) -> Result<Vec<u8>> {
+fn capture_draft(owner: &Owner, mut stream: ChildStdout) -> Result<Vec<u8>> {
     let mut deadline = Instant::now() + WINDOW;
     let mut phrase = Phrase::default();
     let mut frame = [0; FRAME];
@@ -391,7 +497,7 @@ fn capture_draft(mut stream: ChildStdout) -> Result<Vec<u8>> {
     loop {
         let mut filled = 0;
         while filled < FRAME {
-            ready(&stream, PollFlags::IN, deadline)?;
+            ready(owner, &stream, PollFlags::IN, deadline)?;
             let n = stream
                 .read(&mut frame[filled..])
                 .map_err(|_| Failure::Unavailable)?;
@@ -417,11 +523,11 @@ fn emit(line: &str) -> Result<()> {
     writeln!(io::stdout().lock(), "{line}").map_err(|_| Failure::Stop)
 }
 
-fn send(input: &mut ChildStdin, audio: &[u8]) -> Result<()> {
+fn send(owner: &Owner, input: &mut ChildStdin, audio: &[u8]) -> Result<()> {
     let deadline = Instant::now() + Duration::from_secs(5);
     for mut bytes in [&(audio.len() as u32).to_le_bytes()[..], audio] {
         while !bytes.is_empty() {
-            ready(input, PollFlags::OUT, deadline)?;
+            ready(owner, input, PollFlags::OUT, deadline)?;
             let n = input.write(bytes).map_err(|_| Failure::Unavailable)?;
             if n == 0 {
                 return Err(Failure::Unavailable);
@@ -432,18 +538,23 @@ fn send(input: &mut ChildStdin, audio: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn listen(input: &mut ChildStdin, output: &mut ChildStdout, settings: &Settings) -> Result<()> {
+fn listen(
+    owner: &Owner,
+    input: &mut ChildStdin,
+    output: &mut ChildStdout,
+    settings: &Settings,
+) -> Result<()> {
     let (mic, stream) = recorder(settings.microphone.as_deref())?;
     emit("listening")?;
     if settings.mode == Mode::Draft {
-        let audio = match capture_draft(stream) {
+        let audio = match capture_draft(owner, stream) {
             Err(Failure::Timeout) => return Ok(()),
             result => result?,
         };
         drop(mic);
         emit("transcribing")?;
-        send(input, &audio)?;
-        let line = reply(output)?;
+        send(owner, input, &audio)?;
+        let line = reply(owner, output)?;
         return match line.as_str() {
             "empty" => Ok(()),
             _ if line
@@ -459,7 +570,7 @@ fn listen(input: &mut ChildStdin, output: &mut ChildStdout, settings: &Settings)
     // Keep draining PipeWire during transcription; never splice speech after queue overflow.
     let (tx, rx) = mpsc::sync_channel(8);
     thread::scope(|scope| {
-        let reader = scope.spawn(move || capture(stream, tx));
+        let reader = scope.spawn(move || capture(owner, stream, tx));
         let _mic = mic;
         for (captured, audio) in rx {
             if captured.elapsed() >= WINDOW {
@@ -468,8 +579,8 @@ fn listen(input: &mut ChildStdin, output: &mut ChildStdout, settings: &Settings)
             if !audio.is_empty() {
                 emit("transcribing")?;
             }
-            send(input, &audio)?;
-            let line = reply(output)?;
+            send(owner, input, &audio)?;
+            let line = reply(owner, output)?;
             if captured.elapsed() >= WINDOW {
                 return Err(Failure::Backlog);
             }
@@ -493,16 +604,19 @@ fn listen(input: &mut ChildStdin, output: &mut ChildStdout, settings: &Settings)
 
 fn session() -> Result<()> {
     let settings = settings()?;
-    let (mut child, mut output) = decoder(&settings)?;
+    let runtime = format!("/run/user/{}/storm-voice", process::geteuid().as_raw());
+    let control = io::stdin();
+    let owner = Owner::claim(Path::new(&runtime), settings.mode, control.as_fd())?;
+    let (mut child, mut output) = decoder(&owner, &settings)?;
     let mut input = child.0.stdin.take().ok_or(Failure::Unavailable)?;
     let flags = fcntl_getfl(&input).map_err(|_| Failure::Unavailable)?;
     fcntl_setfl(&input, flags | OFlags::NONBLOCK).map_err(|_| Failure::Unavailable)?;
-    match reply(&mut output)?.as_str() {
+    match reply(&owner, &mut output)?.as_str() {
         "ready" => {}
         "voice-pack-unavailable" => return Err(Failure::VoicePack),
         _ => return Err(Failure::Unavailable),
     }
-    listen(&mut input, &mut output, &settings)
+    listen(&owner, &mut input, &mut output, &settings)
 }
 
 pub(crate) fn run() -> u8 {
@@ -515,6 +629,18 @@ pub(crate) fn run() -> u8 {
     }
     match session() {
         Ok(()) | Err(Failure::Stop) => 0,
+        Err(Failure::Replaced) => {
+            let _ = emit("replaced");
+            0
+        }
+        Err(Failure::Idle) => {
+            let _ = emit("idle");
+            0
+        }
+        Err(Failure::Busy) => {
+            let _ = emit("error Another Storm session is using the microphone.");
+            1
+        }
         Err(Failure::Backlog) => {
             let _ =
                 emit("error Hey Storm stopped. Local transcription fell behind. F9 to restart.");
@@ -542,6 +668,53 @@ pub(crate) fn run() -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_chat_revokes_the_owner_before_listening_and_never_resumes_it() {
+        let root = env::temp_dir().join(super::super::files::scratch_name("mic"));
+        let (control, terminal) = UnixStream::pair().unwrap();
+        let fd = control.as_fd();
+        for mode in [Mode::Chat, Mode::Draft] {
+            let first = Owner::claim(&root, mode, fd).unwrap();
+            assert!(matches!(
+                Owner::claim(&root, Mode::Draft, fd),
+                Err(Failure::Busy)
+            ));
+            thread::scope(|scope| {
+                let (started, wait) = mpsc::channel();
+                let (release, stalled) = mpsc::channel();
+                let target = &root;
+                let next = scope.spawn(move || {
+                    wait.recv().unwrap();
+                    Owner::claim(target, Mode::Chat, fd)
+                });
+                let result = first.verify(move || {
+                    started.send(()).unwrap();
+                    stalled.recv_timeout(Duration::from_secs(4))
+                });
+                assert!(matches!(result, Err(Failure::Replaced)));
+                assert!(!next.is_finished());
+                drop(first);
+                let second = next.join().unwrap().unwrap();
+                release.send(()).unwrap();
+                assert!(matches!(
+                    Owner::claim(&root, Mode::Draft, fd),
+                    Err(Failure::Busy)
+                ));
+                assert_eq!(second.verify(|| "ready").unwrap(), "ready");
+                drop(second);
+            });
+        }
+        let last = Owner::claim(&root, Mode::Draft, fd).unwrap();
+        drop(terminal);
+        assert!(matches!(
+            Owner::claim(&root, Mode::Chat, fd),
+            Err(Failure::Stop)
+        ));
+        assert!(matches!(last.verify(|| ()), Err(Failure::Stop)));
+        drop(last);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn meter_ignores_clicks_tracks_voice_and_stops_before_decoding() {
