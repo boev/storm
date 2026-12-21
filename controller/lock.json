@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "2.0.7",
+  "version": "2.0.8",
   "tools": {
     "omp": {"version": "latest", "minimum": "19.4.3", "executable": "omp"},
     "rtk": {"version": "latest", "minimum": "1.2.1", "executable": "rtk"},

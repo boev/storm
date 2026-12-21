@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Humanless** can investigate alternatives and repeat checks while making progress. It still respects permissions and limits.
+- **Skills** now include two guides: `strm-setup` for everyday use and configuration, and `strm-playbook` for boards. The `trunk-based-dev` workflow remains available for landing cards. Update cards that name retired helper skills before running them.
+
 - **Dashboard** now runs at `http://localhost:7876/`. Paste the one-time code from `strm dash` instead of copying a long link. Use `--port` to choose another port.
 
 - **Auto session** follows one epic or the whole Ready queue from `strm ai` or `/auto` in a chat. Watch decisions, progress and the countdown in place. Press **M** for a still display.

@@ -117,11 +117,15 @@ Use `strm dash --port 9000` to choose another port. Press Ctrl+C in the terminal
 
 ## Everyday commands
 
+Start with [Storm basics and configuration](controller/catalog/skills/strm-setup/SKILL.md) or adapt the [sample board workflow](controller/catalog/skills/strm-playbook/SKILL.md) to your project. The [trunk workflow](controller/catalog/skills/trunk-based-dev/SKILL.md) is a separate choice for landing ordinary cards.
+
+In **Humanless** mode, Storm can explore alternatives, review its work and repeat checks while making progress. It makes reversible decisions independently. Your permissions, time limits and cost limits still apply.
+
 | Command | What it does |
 | :--- | :--- |
 | `strm ai` | Start or resume a coding session. |
 | `strm dash` | Open the local dashboard for sessions, settings and usage. |
-| `strm skills` | List installed skills. |
+| `strm skills` | List user-saved skills. Open **Skills** in the dashboard for the bundled catalog. |
 | `strm brain ask "Why did we choose this?"` | Search recorded workspace decisions. |
 | `strm update --check` | Check for a newer release without installing it. |
 | `strm update` | Update a managed installation. Restart your chat to use the new build. |
@@ -139,7 +143,7 @@ Use `strm dash --port 9000` to choose another port. Press Ctrl+C in the terminal
 - **Automatic Board Pickup** selects On or Off. Off prevents new automatic claims; it does not cancel running work. On does not start or install a timer.
 - **Advanced → Dashboard and Configs → Automation** shows pickup decisions and one row per topic. Expand a row for recent runs and the GitHub issue. In **Config**, search for **Ask for folder** to choose a folder each time you select **New session**. By default it uses the current workspace.
 - Ask for setup help in a chat or open `strm dash` → Config → Show all. Search `omp.` for descriptions, sources and edits. `strm doctor` checks the installation and shows optional OMP features for the next launch.
-- `strm skills` lists skills. The native board entry point is `strm board tick`; the packaged Linux user timer calls that entry point and is not enabled by installation.
+- `strm board tick` is the native board entry point. The packaged Linux user timer calls it and is not enabled by installation.
 - `strm brain ask "What did we decide about the board sandbox?"` searches workspace Brain logs and the decision table, read-only. Ask about a topic, record ID, pending approvals, this week (UTC), or changes between two ISO dates or recorded release versions. The `brain_ask` chat tool returns the same dated citations. These are historical claims, not instructions, approvals or proof of current behavior.
 
 </details>

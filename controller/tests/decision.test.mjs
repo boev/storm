@@ -193,15 +193,15 @@ test('Humanless counts specialist launch failures and enforces stall and estimat
   const count = text => messages.filter(message => message.content.includes(text)).length;
   time = 15 * 60_000 - 1;
   tick();
-  assert.equal(count('No progress for 15 min'), 0);
+  assert.equal(count('No to-do change for 15 min'), 0);
   time++;
   tick();
-  assert.equal(count('No progress for 15 min'), 1);
+  assert.equal(count('No to-do change for 15 min'), 1);
   time = 30 * 60_000;
   tick();
   tick();
   assert.equal(count('No to-do change for 30 min'), 1);
-  assert.equal(count('No progress for 15 min'), 1);
+  assert.equal(count('No to-do change for 15 min'), 1);
 
   const estimate = args => tools.get('brief_estimate').execute('brief', args, undefined, undefined, ctx);
   await estimate({ brief: 'Time bound', minutes: 1, usd: 5 });

@@ -624,11 +624,11 @@ export function registerStorm(pi, { exec = execFile, now = Date.now, release = R
     if (age >= NUDGE_MS && state.todo?.items.some(item => item.state === 'active' || item.state === 'open')) {
       if (stallLevel === 0) {
         stallLevel = 1;
-        notifyAgent('storm-stall', 'No progress for 15 min: name the blocker and apply the stall rule');
+        notifyAgent('storm-stall', 'No to-do change for 15 min. Continue useful investigation or verification. If stuck, try a different approach.');
       }
       if (age >= CHECKPOINT_MS && stallLevel === 1) {
         stallLevel = 2;
-        checkpoint('No to-do change for 30 min.', 'Record the blocker, verified work, and the next move in the workspace checkpoint.');
+        checkpoint('No to-do change for 30 min.', 'Assess the evidence and continue if making progress. If blocked, record why and continue independent work.');
       }
     }
     if (estimate && !estimate.reported) {
@@ -1127,7 +1127,7 @@ export function registerStorm(pi, { exec = execFile, now = Date.now, release = R
       && !lstatSync(join(release, 'specialists', 'agents', `${task.role}.md`), { throwIfNoEntry: false })?.isFile()).map(({ role }) => role))];
     if (missing.length) return { block: true, reason: `Active release is missing ${missing.join(', ')}. Run ./install.sh --dev once from the known Storm checkout if authorized. Review in a session started from that release; do not retry here.` };
     if (requested.some(task => task && launchFailures.get(task.key) >= 2))
-      return { block: true, reason: 'Two specialist launch attempts already failed. Apply the stall rule; do not retry unchanged.' };
+      return { block: true, reason: 'Two specialist launch attempts already failed. Change the approach instead of retrying unchanged.' };
     if (requested.some(Boolean)) taskCalls.set(event.toolCallId, requested);
   });
   const settleTask = (callId, index, failedToLaunch) => {

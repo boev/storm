@@ -21,7 +21,8 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/source"
 git -C "$root" archive HEAD -- LICENSE LICENSE-MIT strm/licenses \
-  controller/catalog controller/specialists controller/templates controller/policies \
+  controller/catalog/index.json controller/catalog/skills/{strm-setup,strm-playbook,trunk-based-dev}/SKILL.md \
+  controller/specialists controller/templates controller/policies \
   controller/themes/{dusk.json,progress.palette.json,Archivo-OFL.txt} \
   controller/lib controller/CHANGELOG.md controller/lock.json \
   packs/board/SKILL.md strm/Cargo.toml strm/systemd | tar -xf - -C "$work/source"
@@ -39,8 +40,11 @@ if [[ $program_headers == *INTERP* || $dynamic == *'(NEEDED)'* ]]; then
   exit 1
 fi
 test -s "$root/controller/templates/board/coding-skills.txt"
-test -s "$root/controller/catalog/skills/trunk-based-dev/SKILL.md"
-test -s "$root/controller/catalog/skills/strm-playbook/SKILL.md"
+jq -e '(.skills | map(.name) | sort) == ["strm-playbook","strm-setup","trunk-based-dev"]' \
+  "$root/controller/catalog/index.json" >/dev/null
+for skill in strm-setup strm-playbook trunk-based-dev; do
+  test -s "$root/controller/catalog/skills/$skill/SKILL.md"
+done
 mkdir -p "$work/package/bin" "$work/package/lib" "$out"
 install -m 755 "$binary" "$work/package/bin/strm"
 install -m 644 "$root"/LICENSE{,-MIT} "$work/package/"
