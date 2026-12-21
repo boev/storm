@@ -8,6 +8,14 @@ const search = document.querySelector('#page-search');
 const clearSearch = document.querySelector('#clear-search');
 const navEmpty = document.querySelector('#nav-empty');
 const nativeDashboard = document.body.hasAttribute('data-native-dashboard');
+if (nativeDashboard) {
+  try {
+    localStorage.setItem('storm-dashboard-path', `${base}/`);
+    history.replaceState(null, '', `/${location.hash}`);
+  } catch {
+    // Without browser storage, retain the scoped path so reload still works.
+  }
+}
 const menuToggle = document.querySelector('#menu-toggle');
 const menuBackdrop = document.querySelector('#menu-backdrop');
 const themeToggle = document.querySelector('#theme-toggle');

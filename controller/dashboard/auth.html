@@ -1,2 +1,22 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Storm</title><script src="/auth.js" defer></script></head><body><h1>Storm</h1><div id="error" role="alert"></div></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>STRM AI · Sign in</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/auth.css">
+  <script src="/auth.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1><img src="/mark.svg" width="36" height="36" alt=""> STRM AI</h1>
+    <form>
+      <label for="code">One-time code from <code>strm dash</code></label>
+      <input id="code" type="password" autocomplete="one-time-code" required autofocus>
+      <button>Open dashboard</button>
+      <div id="error" role="alert"></div>
+    </form>
+  </main>
+</body>
+</html>

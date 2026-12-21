@@ -1,12 +1,19 @@
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
 use crate::core::{config_format::flow, yaml::Value};
+use rustix::event::{poll, PollFd, PollFlags};
 
 const AUTH_HTML: &[u8] = include_bytes!("../../../controller/dashboard/auth.html");
 const AUTH_JS: &[u8] = include_bytes!("../../../controller/dashboard/auth.js");
+const AUTH_CSS: &[u8] = concat!(
+    include_str!("../../../controller/themes/dashboard.css"),
+    "\n",
+    include_str!("../../../controller/dashboard/auth.css")
+)
+.as_bytes();
 const INDEX_HTML: &[u8] = include_bytes!("../../../controller/dashboard/index.html");
 const APP_JS: &[u8] = include_bytes!("../../../controller/dashboard/app.js");
 const APP_CSS: &[u8] = include_bytes!("../../../controller/dashboard/app.css");
@@ -18,6 +25,19 @@ const MAX_FORM: usize = 8 * 1024 * 1024;
 const MAX_AUTH_FORM: usize = 256;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
+fn bind_loopback(ip: IpAddr, port: u16) -> io::Result<TcpListener> {
+    TcpListener::bind((ip, port)).map_err(|e| {
+        if e.kind() == io::ErrorKind::AddrInUse {
+            io::Error::new(
+                e.kind(),
+                format!("Port {port} is in use. Choose another with strm dash --port PORT."),
+            )
+        } else {
+            e
+        }
+    })
+}
+
 pub(crate) fn serve(
     port: u16,
     css: &[u8],
@@ -25,18 +45,40 @@ pub(crate) fn serve(
     query: impl Fn(&str, Option<u32>) -> String,
     set: impl Fn(&str, &str, bool) -> Result<(), String>,
 ) -> io::Result<()> {
-    let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))?;
-    let port = listener.local_addr()?.port();
-    let scope = format!("/private/{}", random_token()?);
-    let mut login_token = random_token()?;
-    let csrf = random_token()?;
-    let session = random_token()?;
+    // Browsers may prefer ::1 for localhost. Never direct a login to a port
+    // owned by a different service on the other loopback address.
+    let ipv4 = bind_loopback(Ipv4Addr::LOCALHOST.into(), port)?;
+    let port = ipv4.local_addr()?.port();
+    let ipv6 = match bind_loopback(Ipv6Addr::LOCALHOST.into(), port) {
+        Ok(listener) => Some(listener),
+        Err(e)
+            if e.kind() == io::ErrorKind::AddrNotAvailable
+                || e.raw_os_error() == Some(rustix::io::Errno::AFNOSUPPORT.raw_os_error()) =>
+        {
+            None
+        }
+        Err(e) => return Err(e),
+    };
+    let listeners = [Some(ipv4), ipv6];
+    let mut sockets: Vec<_> = listeners
+        .iter()
+        .flatten()
+        .map(|listener| PollFd::new(listener, PollFlags::IN))
+        .collect();
+    let scope = format!("/private/{}", random_token::<32>()?);
+    let mut login_token = random_token::<16>()?;
+    let csrf = random_token::<32>()?;
+    let session = random_token::<32>()?;
     let cookie_name = format!("storm_session_{port}");
-    let origin = format!("http://127.0.0.1:{port}");
-    let login_url = format!("{origin}/auth#{login_token}");
+    let host = if port == 80 {
+        "localhost".to_owned()
+    } else {
+        format!("localhost:{port}")
+    };
+    let origin = format!("http://{host}");
     {
         let mut stdout = io::stdout().lock();
-        writeln!(stdout, "{login_url}")?;
+        writeln!(stdout, "{origin}/\nOne-time code: {login_token}")?;
         stdout.flush()?;
     }
     let mut styles = Vec::with_capacity(css.len() + THEME_CSS.len() + APP_CSS.len());
@@ -44,36 +86,43 @@ pub(crate) fn serve(
     styles.extend_from_slice(THEME_CSS);
     styles.extend_from_slice(APP_CSS);
 
-    for incoming in listener.incoming() {
-        match incoming {
-            Ok(mut stream) => {
-                let _ = stream.set_read_timeout(Some(REQUEST_TIMEOUT));
-                let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
-                let _ = handle(
-                    &mut stream,
-                    port,
-                    &scope,
-                    &origin,
-                    &cookie_name,
-                    &session,
-                    &mut login_token,
-                    &csrf,
-                    &styles,
-                    &state,
-                    &query,
-                    &set,
-                );
-                let _ = stream.shutdown(std::net::Shutdown::Both);
+    loop {
+        match poll(&mut sockets, None) {
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
+        }
+        for (listener, socket) in listeners.iter().flatten().zip(&sockets) {
+            if socket.revents().is_empty() {
+                continue;
             }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
+            let (mut stream, _) = match listener.accept() {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            let _ = stream.set_read_timeout(Some(REQUEST_TIMEOUT));
+            let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
+            let _ = handle(
+                &mut stream,
+                &host,
+                &scope,
+                &origin,
+                &cookie_name,
+                &session,
+                &mut login_token,
+                &csrf,
+                &styles,
+                &state,
+                &query,
+                &set,
+            );
+            let _ = stream.shutdown(std::net::Shutdown::Both);
         }
     }
-    Ok(())
 }
 
-fn random_token() -> io::Result<String> {
-    let mut bytes = [0u8; 32];
+fn random_token<const N: usize>() -> io::Result<String> {
+    let mut bytes = [0u8; N];
     File::open("/dev/urandom")?.read_exact(&mut bytes)?;
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut output = String::with_capacity(bytes.len() * 2);
@@ -266,7 +315,7 @@ fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn handle(
     stream: &mut TcpStream,
-    port: u16,
+    host: &str,
     scope: &str,
     origin: &str,
     cookie_name: &str,
@@ -290,8 +339,7 @@ fn handle(
             )
         }
     };
-    let expected_host = format!("127.0.0.1:{port}");
-    if header(&request.headers, "host") != Some(expected_host.as_str()) {
+    if header(&request.headers, "host") != Some(host) {
         return response(
             stream,
             403,
@@ -381,13 +429,22 @@ fn handle(
         );
     }
 
-    let is_public = path == "/auth" || path == "/auth.js";
-    if !is_public
-        && !(path
-            .strip_prefix(scope)
-            .is_some_and(|suffix| suffix.starts_with('/'))
-            && authorized(&request.headers, cookie_name, session))
-    {
+    if !is_post {
+        let public = match path {
+            "/" => Some(("text/html; charset=utf-8", AUTH_HTML)),
+            "/auth.js" => Some(("text/javascript; charset=utf-8", AUTH_JS)),
+            "/auth.css" => Some(("text/css; charset=utf-8", AUTH_CSS)),
+            "/archivo-latin.woff2" => Some(("font/woff2", ARCHIVO)),
+            "/mark.svg" => Some(("image/svg+xml", MARK)),
+            _ => None,
+        };
+        if let Some((kind, body)) = public {
+            return response(stream, 200, kind, body, None);
+        }
+    }
+    let Some(relative) = path.strip_prefix(scope).filter(|suffix| {
+        suffix.starts_with('/') && authorized(&request.headers, cookie_name, session)
+    }) else {
         return response(
             stream,
             401,
@@ -395,24 +452,7 @@ fn handle(
             br#"{"error":"dashboard authentication required"}"#,
             None,
         );
-    }
-    if is_public {
-        if is_post {
-            return response(
-                stream,
-                404,
-                "application/json",
-                br#"{"error":"not found"}"#,
-                None,
-            );
-        }
-        return if path == "/auth" {
-            response(stream, 200, "text/html; charset=utf-8", AUTH_HTML, None)
-        } else {
-            response(stream, 200, "text/javascript; charset=utf-8", AUTH_JS, None)
-        };
-    }
-    let relative = &path[scope.len()..];
+    };
     match (request.method.as_str(), relative) {
         ("GET", "/") => {
             let html = String::from_utf8_lossy(INDEX_HTML)
@@ -431,6 +471,7 @@ fn handle(
         ("GET", "/app.css") => response(stream, 200, "text/css; charset=utf-8", css, None),
         ("GET", "/archivo-latin.woff2") => response(stream, 200, "font/woff2", ARCHIVO, None),
         ("GET", "/mark.svg") => response(stream, 200, "image/svg+xml", MARK, None),
+        ("GET", "/session") => response(stream, 204, "text/plain", b"", None),
         ("GET", "/api/state") => response(
             stream,
             200,

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Dashboard** now runs at `http://localhost:7876/`. Paste the one-time code from `strm dash` instead of copying a long link. Use `--port` to choose another port.
+
 - **Auto session** follows one epic or the whole Ready queue from `strm ai` or `/auto` in a chat. Watch decisions, progress and the countdown in place. Press **M** for a still display.
 
 - **Advanced → 2** and dashboard **Automation** show when pickup ran, which card it claimed and why, or why it picked nothing. Open **Check history** for earlier decisions.

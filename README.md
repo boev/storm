@@ -105,6 +105,16 @@ strm ai
 
 Choose **New session**. Use `/login` to connect your provider and `/model` to select a model. Provider charges may apply. Next time, choose **Resume previous sessions**. For guided setup, run `strm setup` without `--yes`.
 
+## Dashboard
+
+Run `strm dash`. On the current source build, open `http://localhost:7876/` and paste the one-time code from the terminal. On v2.0.5, open the full sign-in link printed by the command.
+
+Open **Config** to review changes. Choose **Show all** to browse defaults.
+
+![STRM AI dashboard showing changed settings in Config with a sample profile](.github/config.png)
+
+Use `strm dash --port 9000` to choose another port. Press Ctrl+C in the terminal to stop the dashboard.
+
 ## Everyday commands
 
 | Command | What it does |

@@ -53,26 +53,32 @@ fn start_dashboard(
                 "PATH",
                 format!("{}/bin:/usr/bin:/bin", home.path().display()),
             )
-            .arg("dash")
+            .args(["dash", "--port", "0"])
             .stdout(Stdio::piped())
             .spawn()?,
     );
     let mut link = String::new();
-    BufReader::new(
+    let mut output = BufReader::new(
         child
             .0
             .stdout
             .take()
             .ok_or_else(|| io::Error::other("missing dashboard output"))?,
-    )
-    .read_line(&mut link)?;
-    let (origin, token) = link
+    );
+    output.read_line(&mut link)?;
+    let origin = link
         .trim_end()
-        .split_once("/auth#")
-        .ok_or_else(|| io::Error::other("missing loopback login link"))?;
+        .strip_suffix('/')
+        .ok_or_else(|| io::Error::other("missing dashboard root"))?;
+    let mut code = String::new();
+    output.read_line(&mut code)?;
+    let token = code
+        .trim_end()
+        .strip_prefix("One-time code: ")
+        .ok_or_else(|| io::Error::other("missing one-time code"))?;
     let port = origin
-        .strip_prefix("http://127.0.0.1:")
-        .ok_or_else(|| io::Error::other("not IPv4 loopback"))?
+        .strip_prefix("http://localhost:")
+        .ok_or_else(|| io::Error::other("not localhost"))?
         .parse()
         .map_err(io::Error::other)?;
     Ok((child, port, origin.into(), token.into()))
@@ -112,7 +118,7 @@ fn dashboard_preserves_raw_settings(scope: &str) -> io::Result<()> {
     fs::write(&dashboard_path, prefs("all", "both"))?;
     let binary = OsString::from(env!("CARGO_BIN_EXE_strm"));
     let (_dashboard, port, origin, token) = start_dashboard(&binary, &home)?;
-    let host = format!("Host: 127.0.0.1:{port}\r\n");
+    let host = format!("Host: localhost:{port}\r\n");
     let login = post(port, "/auth", &host, &origin, &format!("token={token}"))?;
     assert_eq!(status(&login), 204);
     let page = header(&login, "Location");
@@ -218,8 +224,15 @@ fn loopback_config_matches_cli_and_keeps_wiki_private() -> Result<(), Box<dyn st
     }
     let (_dashboard, port, origin, token) = start_dashboard(&binary, &home)?;
     let origin = origin.as_str();
-    let local = format!("Host: 127.0.0.1:{port}\r\n");
-    let foreign_host = request(port, "GET", "/auth", "Host: example.invalid\r\n", "")?;
+    let local = format!("Host: localhost:{port}\r\n");
+    let landing = request(port, "GET", "/", &local, "")?;
+    assert_eq!(status(&landing), 200);
+    assert!(!landing.contains(&token) && !landing.contains("/private/"));
+    assert_eq!(
+        status(&request(port, "GET", "/api/state", &local, "")?),
+        401
+    );
+    let foreign_host = request(port, "GET", "/", "Host: example.invalid\r\n", "")?;
     assert_eq!(status(&foreign_host), 403);
     let form = |path: &str, headers: &str, origin: &str, body: &str| {
         post(port, path, headers, origin, body)
@@ -247,6 +260,7 @@ fn loopback_config_matches_cli_and_keeps_wiki_private() -> Result<(), Box<dyn st
         status(&form("/auth", &local, "https://example.invalid", &login)?),
         403
     );
+    assert_eq!(status(&form("/auth", &local, origin, "token=wrong")?), 401);
     let session = form("/auth", &local, origin, &login)?;
     assert_eq!(status(&session), 204);
     assert_eq!(status(&form("/auth", &local, origin, &login)?), 401);
@@ -261,6 +275,10 @@ fn loopback_config_matches_cli_and_keeps_wiki_private() -> Result<(), Box<dyn st
         .ok_or_else(|| io::Error::other("missing session cookie"))?;
     let auth = format!("{local}Cookie: {cookie}\r\n");
     let state_path = format!("{page}api/state");
+    let resume = format!("{page}session");
+    assert_eq!(status(&request(port, "GET", &resume, &local, "")?), 401);
+    assert_eq!(status(&request(port, "GET", &resume, &auth, "")?), 204);
+    assert_eq!(status(&request(port, "GET", "/session", &auth, "")?), 401);
     assert_eq!(status(&request(port, "GET", &state_path, &local, "")?), 401);
     let index = request(port, "GET", page, &auth, "")?;
     assert_eq!(status(&index), 200);
@@ -423,7 +441,7 @@ impl Session {
     fn open(home: &TempHome) -> io::Result<Self> {
         let binary = OsString::from(env!("CARGO_BIN_EXE_strm"));
         let (server, port, origin, token) = start_dashboard(&binary, home)?;
-        let host = format!("Host: 127.0.0.1:{port}\r\n");
+        let host = format!("Host: localhost:{port}\r\n");
         let login = post(port, "/auth", &host, &origin, &format!("token={token}"))?;
         assert_eq!(status(&login), 204);
         let page = header(&login, "Location").to_owned();
