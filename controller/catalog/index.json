@@ -1,0 +1,114 @@
+{
+  "schema": 1,
+  "skills": [
+    {
+      "name": "board-craft",
+      "description": "Turn rough ideas into checkable board cards, check readiness before pickup, and triage a stale or crowded Backlog.",
+      "category": "engineering",
+      "tags": [
+        "github",
+        "planning",
+        "boards"
+      ],
+      "version": "1.0.0",
+      "license": "MIT"
+    },
+    {
+      "name": "changelog-writer",
+      "description": "Turn confirmed product changes into a short update people can understand.",
+      "category": "engineering",
+      "tags": [
+        "changelog",
+        "releases",
+        "writing"
+      ],
+      "version": "1.0.0",
+      "license": "MIT"
+    },
+    {
+      "name": "dash-design",
+      "description": "Design or review Storm AI’s own dashboard, charts and mockups. Do not apply Storm branding to other projects.",
+      "category": "storm",
+      "tags": [
+        "dashboard",
+        "design"
+      ],
+      "version": "1.0.0",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "explain",
+      "description": "After building or fixing something, walk the person through the result, evidence and next step. Go deeper on request.",
+      "category": "storm",
+      "tags": [
+        "walkthrough",
+        "diagrams"
+      ],
+      "version": "1.0.0",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "load-skill",
+      "description": "Load an Agent Skill from a URL or a local file or folder, check it, show it to the person and save it to their Storm skills only after they approve. Use when someone asks to add, import, load or install a skill.",
+      "category": "storm",
+      "tags": [
+        "skills",
+        "import",
+        "install"
+      ],
+      "version": "1.0.0",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "release-guard",
+      "description": "Use before any task that deploys, releases, migrates data, or changes cloud infrastructure. Scaffold a project-specific, independently reviewed stage/ship contract; never treat preparation as deployment authorization.",
+      "category": "uncategorized",
+      "tags": [],
+      "version": "1.0.0",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "service-setup",
+      "description": "Set up a requested service using its agent-facing facts while keeping consent and credential entry with the person.",
+      "category": "uncategorized",
+      "tags": [],
+      "version": "1.0.0",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "strm-playbook",
+      "description": "Use when someone asks how Storm is used, how to run a card, or where card decisions and failures go.",
+      "category": "storm",
+      "tags": [
+        "workflow",
+        "board",
+        "strm"
+      ],
+      "version": "1.0.0",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "strm-setup",
+      "description": "Use when someone asks to inspect, set up, repair, or change Storm AI settings, including “help me with my setup”; guide a consent-first conversation from live model and setup-plan output.",
+      "category": "storm",
+      "tags": [
+        "setup",
+        "configuration",
+        "troubleshooting"
+      ],
+      "version": "1.0.0",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "trunk-based-dev",
+      "description": "Land small, checked board changes on main using a short-lived card branch.",
+      "category": "engineering",
+      "tags": [
+        "git",
+        "workflow"
+      ],
+      "version": "1.0.0",
+      "license": "Apache-2.0"
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+:root { color-scheme: dark; }
+:root:has(body[data-background="light"]) { color-scheme: light; }
+body {
+  --paper: #000;
+  --back: #111820;
+  --ink: #e6edf5;
+  --muted: #9caaba;
+  --line: #2b333c;
+  --brand: #2f8bff;
+  --accent: var(--brand);
+  --current: var(--brand);
+  --attention: #f2c14e;
+  --error: #ff7474;
+  --done: var(--brand);
+}
+body[data-background="light"] {
+  color-scheme: light;
+  --paper: #eef2f6;
+  --back: #dfe6ed;
+  --ink: #0c151e;
+  --muted: #465564;
+  --line: #b7c3cf;
+  --brand: #005dc9;
+  --attention: #805400;
+  --error: #a12622;
+}

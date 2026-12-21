@@ -1,0 +1,1 @@
+Follow the working agreement. Don't ask: decide reversible things yourself. Set aside only things I didn't ask for that are external, paid or irreversible; record them and continue with other work. Never wait or loop.

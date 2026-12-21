@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "project": "REPLACE_ME",
+  "account": "REPLACE_ME",
+  "region": "REPLACE_ME",
+  "backend": {"type": "REPLACE_ME", "identity": "REPLACE_ME", "workspace": "REPLACE_ME"},
+  "source_paths": ["REPLACE_ME"],
+  "terraform_dir": "REPLACE_ME",
+  "adapter": "REPLACE_ME",
+  "allowed_resources": [
+    {"address": "REPLACE_ME", "type": "REPLACE_ME", "actions": [["update"]], "attributes": {"image": "$IMAGE"}}
+  ]
+}

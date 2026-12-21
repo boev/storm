@@ -1,0 +1,84 @@
+name: Rust checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: '1.100.0'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Prepare offline builds on the disposable runner
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends bubblewrap nodejs clang lld
+          # Sandboxed builds see /usr, not the runner's Rustup home.
+          toolchain=$(rustc --print sysroot)
+          sudo install -d /usr/local/lib/strm-rust/bin
+          sudo install -m 755 "$toolchain/bin/"{cargo,rustc,rustdoc} /usr/local/lib/strm-rust/bin/
+          sudo cp -a "$toolchain/lib" /usr/local/lib/strm-rust/
+          for tool in cargo rustc rustdoc; do
+            sudo ln -sfn "/usr/local/lib/strm-rust/bin/$tool" "/usr/bin/$tool"
+          done
+          printf '%s\n' '#!/bin/sh' 'exec /usr/bin/clang -fuse-ld=lld "$@"' |
+            sudo tee /usr/local/bin/strm-ci-cc >/dev/null
+          sudo chmod 755 /usr/local/bin/strm-ci-cc
+          sudo ln -sfn /usr/local/bin/strm-ci-cc /usr/bin/cc
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          cargo fetch --locked --manifest-path strm/Cargo.toml
+      - name: Verify the offline source-build toolchain
+        run: |
+          export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+          target=$(mktemp -d "$RUNNER_TEMP/strm-source.XXXXXX")
+          trap 'rm -rf -- "$target"' EXIT
+          registry=()
+          for kind in index cache src; do
+            for entry in "$CARGO_HOME/registry/$kind"/index.crates.io-*; do
+              [ ! -d "$entry" ] || registry+=(--ro-bind "$entry" "/cargo/registry/$kind/${entry##*/}")
+            done
+          done
+          bwrap --unshare-all --new-session --die-with-parent --clearenv --cap-drop ALL \
+            --ro-bind /usr /usr --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 \
+            --ro-bind-try /etc/alternatives/ld /etc/alternatives/ld \
+            --ro-bind-try /etc/alternatives/cc /etc/alternatives/cc \
+            --dev /dev --proc /proc --tmpfs /tmp --tmpfs /cargo \
+            --setenv HOME /tmp --setenv CARGO_HOME /cargo --setenv CARGO_TARGET_DIR /build \
+            --setenv PATH /usr/bin:/bin --symlink /usr/bin /bin \
+            --ro-bind "$PWD" /source --bind "$target" /build "${registry[@]}" \
+            --chdir /source/strm -- /usr/bin/cargo build --locked --offline --release --bin strm
+      - name: Check the Storm extension
+        run: node --experimental-default-type=module --test controller/tests/*.test.mjs
+      - name: Check CLI and development updates
+        run: |
+          export TMPDIR=$(mktemp -d "$RUNNER_TEMP/strm.XXXXXX")
+          trap 'rm -rf -- "$TMPDIR"' EXIT
+          export CARGO_TARGET_DIR="$TMPDIR/target"
+          strm/check.sh
+          STRM_DEV_BUILD=1 STRM_DEV_DIRTY=0 cargo test --manifest-path strm/Cargo.toml \
+            --locked --offline --test cli -- dev_startup_menu start_screen overview_check
+      - name: Check provider setup and resume with the pinned engine
+        run: |
+          work=$(mktemp -d "$RUNNER_TEMP/strm-omp.XXXXXX")
+          trap 'rm -rf -- "$work"' EXIT
+          pin=$(jq -ec '.platforms["linux-x86_64-musl"].tools.omp' controller/lock.json)
+          curl -fsSL --max-redirs 8 --proto '=https' --max-time 180 \
+            --max-filesize "$(jq -er .size <<<"$pin")" -o "$work/omp" "$(jq -er .url <<<"$pin")"
+          chmod 700 "$work/omp"
+          sudo unshare --net -- bash -ec '
+            ip link set lo up
+            exec runuser -u "$1" -- env HOME="$2" PATH="$3" TMPDIR="$4" CARGO_TARGET_DIR="$4/target" \
+              RUSTUP_TOOLCHAIN="$5" bash strm/tests/check-pinned.sh "$4/omp"
+          ' -- "$(id -un)" "$HOME" "$PATH" "$work" "$RUSTUP_TOOLCHAIN"

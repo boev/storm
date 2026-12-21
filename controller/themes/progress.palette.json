@@ -1,0 +1,10 @@
+{
+  "dark": {
+    "start": "#1A9ED2", "end": "#61C6E9", "track": "#28404E", "edge": "#718994",
+    "stale": {"start": "#0B3E56", "end": "#1C4F5F", "track": "#171D22", "ink": "#FFB25A"}
+  },
+  "light": {
+    "start": "#126EA8", "end": "#0078AA", "track": "#D4DEE5", "edge": "#687882",
+    "stale": {"start": "#82C8E8", "end": "#96D8F2", "track": "#D4DEE5", "ink": "#853000"}
+  }
+}

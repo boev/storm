@@ -1,0 +1,8 @@
+[Unit]
+Description=STRM board pickup schedule
+
+[Timer]
+OnCalendar=*-*-* *:00/5:00
+
+[Install]
+WantedBy=timers.target

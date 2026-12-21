@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "card_rule": "card-rule.json",
+  "lanes": {
+    "Backlog": {"status": "Backlog", "label": null},
+    "Ready": {"status": "Ready", "label": "agent:ready"},
+    "Running": {"status": "Running", "label": "agent:running"},
+    "Review": {"status": "Review", "label": "agent:review"},
+    "Blocked": {"status": "Blocked", "label": "agent:blocked"},
+    "Done": {"status": "Done", "label": null}
+  },
+  "roles": {"owner": null, "builders": []},
+  "wip_limit": "auto_sessions",
+  "chat_issue": "agent_room",
+  "status_issue": null
+}

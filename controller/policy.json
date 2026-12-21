@@ -1,0 +1,10 @@
+{
+  "locks": [
+    {"key": "autoResume", "value": false, "reason": "Keep chats from reopening without an explicit user choice."},
+    {"key": "update.auto", "value": false, "reason": "Updates must pass the reviewed Storm release process."},
+    {"key": "startup.checkUpdate", "value": false, "reason": "Use strm update for reviewed product updates."},
+    {"key": "startup.setupWizard", "value": false, "reason": "Storm owns setup and setup policy."},
+    {"key": "task.maxRecursionDepth", "value": 1, "reason": "Limit nested agent recursion to Storm's bounded policy."},
+    {"key": "extensionRenderers.transcriptPresenters", "value": true, "reason": "Storm extensions require transcript presenters for trusted output."}
+  ]
+}

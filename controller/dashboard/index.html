@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="csrf-token" content="__CSRF__">
+<meta name="dashboard-base" content="__BASE__">
+<title>STRM AI · Dashboard</title>
+<link rel="icon" href="__BASE__/mark.svg">
+<link rel="stylesheet" href="__BASE__/app.css">
+<script src="__BASE__/app.js" defer></script>
+</head>
+<body>
+<aside id="sidebar" aria-label="Dashboard sidebar">
+  <a class="brand" href="#overview" aria-label="STRM AI dashboard">
+    <svg viewBox="0 0 51 12" aria-hidden="true" focusable="false">
+      <path d="M0 0H7V2H2V4H7V10H0V8H5V6H0Z M8 0H16V2H13V10H11V2H8Z M17 0H23V2H24V4H23V6H24V10H22V6H19V10H17Z M19 2V4H22V2Z M25 0H28V2H29V4H31V2H32V0H35V10H33V4H32V6H31V8H29V6H28V4H27V10H25Z M40 2H41V0H46V2H47V10H45V6H42V10H40Z M42 2V4H45V2Z M48 0H50V10H48Z" transform="translate(.82 1.6)" fill="none" stroke="currentColor" stroke-width=".22"></path>
+      <path d="M0 0H7V2H2V4H7V10H0V8H5V6H0Z M8 0H16V2H13V10H11V2H8Z M17 0H23V2H24V4H23V6H24V10H22V6H19V10H17Z M19 2V4H22V2Z M25 0H28V2H29V4H31V2H32V0H35V10H33V4H32V6H31V8H29V6H28V4H27V10H25Z M40 2H41V0H46V2H47V10H45V6H42V10H40Z M42 2V4H45V2Z M48 0H50V10H48Z" transform="translate(.54 1.02)" fill="none" stroke="currentColor" stroke-width=".26"></path>
+      <path d="M0 0H7V2H2V4H7V10H0V8H5V6H0Z M8 0H16V2H13V10H11V2H8Z M17 0H23V2H24V4H23V6H24V10H22V6H19V10H17Z M19 2V4H22V2Z M25 0H28V2H29V4H31V2H32V0H35V10H33V4H32V6H31V8H29V6H28V4H27V10H25Z M40 2H41V0H46V2H47V10H45V6H42V10H40Z M42 2V4H45V2Z M48 0H50V10H48Z"></path>
+    </svg>
+  </a>
+  <nav id="primary-nav" aria-label="Dashboard pages"></nav>
+  <p id="nav-empty" hidden>No matching pages.</p>
+  <button type="button" id="theme-toggle" aria-label="Switch to light mode">
+    <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+      <g class="sun">
+        <circle cx="12" cy="12" r="4"></circle>
+        <path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.4 1.4m11.2 11.2L19 19M5 19l1.4-1.4M17.6 6.4 19 5"></path>
+      </g>
+      <path class="moon" d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"></path>
+    </svg>
+  </button>
+</aside>
+<button id="menu-backdrop" type="button" aria-label="Close dashboard menu"></button>
+<main id="shell">
+  <header>
+    <a class="compact-brand" href="#overview" aria-label="STRM AI dashboard">
+      <svg width="24" height="32" viewBox="0 0 8 12" aria-hidden="true"><path fill="currentColor" d="M0 0H7V2H2V4H7V10H0V8H5V6H0Z"/></svg>
+    </a>
+    <button id="menu-toggle" type="button" aria-controls="sidebar" aria-expanded="false"><span aria-hidden="true">☰</span> Menu</button>
+    <span class="dashboard-caption">Local workspace dashboard</span>
+    <label class="search-wrap"><span class="visually-hidden">Search pages and settings (Ctrl+K)</span><input id="page-search" type="search" placeholder="Search pages and settings" aria-keyshortcuts="Control+K"></label>
+    <button id="clear-search" type="button" aria-label="Clear search" hidden>Clear</button>
+    <button id="refresh" type="button">Refresh state</button>
+  </header>
+  <div id="main-content">
+    <div id="error" role="alert" aria-live="assertive"></div>
+    <article id="content" aria-live="polite"></article>
+  </div>
+</main>
+</body>
+</html>
