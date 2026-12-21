@@ -7,9 +7,9 @@ use crate::{
 };
 
 pub(crate) fn execute(args: &[OsString]) -> ResultView {
-    const USAGE: &str = "Usage: strm dash [--port PORT]\n";
+    const USAGE: &str = "Usage: strm dash [--port PORT]\nDefault: http://localhost:7876/ · --port 0 picks a free port\n";
     let (port, status) = match args {
-        [] => (Some(0), 0),
+        [] => (Some(7876), 0),
         [flag] if flag == "--help" || flag == "-h" => (None, 0),
         [flag, port] if flag == "--port" => (port.to_str().and_then(|s| s.parse().ok()), 2),
         _ => (None, 2),

@@ -1107,15 +1107,15 @@ try:
                 with (generation / "events.log").open("a") as log:
                     log.write(" submitted\n")
             elif response == "fixture:dashboard":
-                match = re.match(rb"http://127\.0\.0\.1:(\d+)/auth#[0-9a-f]{64}\r?\n", transcript[index:])
+                match = re.match(rb"http://localhost:(\d+)/\r?\nOne-time code: [0-9a-f]+\r?\n", transcript[index:])
                 if not match:
                     break
                 port = int(match[1])
-                connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+                connection = http.client.HTTPConnection("localhost", port, timeout=2)
                 try:
-                    connection.request("GET", "/auth")
+                    connection.request("GET", "/")
                     page = connection.getresponse()
-                    assert page.status == 200 and b"<title>Storm</title>" in page.read()
+                    assert page.status == 200 and b"One-time code" in page.read()
                 finally:
                     connection.close()
                 os.kill(child, signal.SIGTERM)
@@ -1132,7 +1132,7 @@ finally:
         os.kill(child, signal.SIGKILL)
         os.waitpid(child, 0)
     os.close(terminal)
-    sys.stdout.buffer.write(re.sub(rb"(/auth#)[0-9a-f]*", rb"\1[redacted]", transcript))
+    sys.stdout.buffer.write(re.sub(rb"(One-time code: )[0-9a-f]*", rb"\1[redacted]", transcript))
 "#,
             ])
             .arg(selected_binary())
@@ -1354,7 +1354,7 @@ finally:
         &[
             ("Choice [1]: ", "3\n"),
             ("Choice [1]: ", "3\n"),
-            ("http://127.0.0.1:", "fixture:dashboard"),
+            ("http://localhost:", "fixture:dashboard"),
         ],
         false,
     )?;

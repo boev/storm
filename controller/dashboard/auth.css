@@ -1,0 +1,33 @@
+@font-face {
+  font-family: Archivo;
+  src: url(archivo-latin.woff2) format('woff2');
+  font-weight: 400 900;
+  font-display: swap;
+}
+* { box-sizing: border-box; }
+body {
+  display: grid;
+  place-items: center;
+  min-height: 100svh;
+  margin: 0;
+  padding: 1.5rem;
+  background: var(--paper);
+  color: var(--ink);
+  font: 450 1rem/1.5 Archivo, system-ui, sans-serif;
+}
+main { width: min(100%, 22rem); min-width: 0; }
+h1 { display: flex; align-items: center; gap: .5rem; margin: 0 0 1.75rem; }
+form { display: grid; gap: .75rem; }
+code { color: var(--accent); }
+input, button {
+  min-width: 0;
+  padding: .7rem .9rem;
+  border: 1px solid var(--line);
+  border-radius: .2rem;
+  background: var(--back);
+  color: inherit;
+  font: inherit;
+}
+button { cursor: pointer; background: var(--accent); color: var(--paper); font-weight: 700; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+#error { color: var(--error); }
