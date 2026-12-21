@@ -3,7 +3,7 @@
  * Estimates blend a three-minute prior with observations; todo snapshots remain canonical.
  * Runtime contracts: OMP extensions.md and v19.1.0 task/executor.ts, tui/tools/task.ts.
  */
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { constants, openSync, closeSync, fstatSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { userInfo } from 'node:os';
@@ -27,186 +27,22 @@ const roundEven = value => {
   const floor = Math.floor(value), fraction = value - floor;
   return fraction === 0.5 ? floor + (floor % 2) : Math.round(value);
 };
-const colorCode = (rgb, background, trueColor) => {
+const colorCode = (rgb, background) => {
   const channel = background ? 48 : 38;
-  if (trueColor) return `${channel};2;${rgb.join(';')}`;
+  if (TRUE_COLOR) return `${channel};2;${rgb.join(';')}`;
   const [r, g, b] = rgb.map(value => roundEven(value / 255 * 5));
   return `${channel};5;${16 + 36 * r + 6 * g + b}`;
 };
-const paint = (fg, s, bg, options = {}) => {
-  const { color = COLOR, trueColor = TRUE_COLOR, bold: weight = false } = options;
-  if (!color) return s;
+const paint = (fg, s, bg) => {
+  if (!COLOR) return s;
   const codes = [];
-  if (weight) codes.push('1');
-  if (fg) codes.push(colorCode(fg, false, trueColor));
-  if (bg) codes.push(colorCode(bg, true, trueColor));
+  if (fg) codes.push(colorCode(fg, false));
+  if (bg) codes.push(colorCode(bg, true));
   return `${ESC}${codes.join(';')}m${s}${ESC}0m`;
 };
 const bold = (s) => (COLOR ? `${ESC}1m${s}${ESC}22m` : s);
 const tint = (name) => (s) => paint(palette[name], s);
 const [current, text, attention] = ['current', 'text', 'attention'].map(tint);
-const BANNER_LINES = readFileSync(new URL('./banner.txt', import.meta.url), 'utf8').replace(/\n+$/u, '').split('\n');
-const BANNER_GRADIENT = theme.gradient.map(stop => rgb(theme.colors[stop] ?? stop));
-const lerpStops = (stops, t) => {
-  const position = Math.max(0, Math.min(1, t)) * (stops.length - 1);
-  const index = Math.min(Math.floor(position), stops.length - 2);
-  const fraction = position - index;
-  return stops[index].map((value, channel) =>
-    roundEven(value + (stops[index + 1][channel] - value) * fraction));
-};
-
-function renderAuthWarningRows(warnings, width) {
-  const rows = [];
-  const hint = 'Sign in from strm ai → Advanced → Setup';
-  for (const warningText of warnings) {
-    for (const row of wrapBannerWarning(`⚠ ${warningText} · ${hint}`, width))
-      rows.push(`  ${attention(row)}`);
-  }
-  return rows;
-}
-
-function wrapBannerWarning(value, columns) {
-  const width = Math.max(1, columns - 2);
-  const rows = [];
-  let row = '', cells = 0;
-  for (const { segment } of GRAPHEMES.segment(value)) {
-    const size = graphemeWidth(segment);
-    if (row && cells + size > width) {
-      rows.push(row);
-      row = '';
-      cells = 0;
-    }
-    row += segment;
-    cells += size;
-  }
-  if (row) rows.push(row);
-  return rows;
-}
-
-/** Render the packaged wordmark and launch details at the available terminal width. */
-export function renderLaunchBanner(info, {
-  width = 0, tty = Boolean(process.stdout.isTTY), actualModel, color = COLOR, trueColor = TRUE_COLOR,
-} = {}) {
-  const label = value => itemText(value) || 'unknown';
-  const version = label(info?.version);
-  const model = label(typeof actualModel === 'string' && actualModel.trim() ? actualModel : info?.model);
-  const providers = label(info?.providers);
-  const agents = label(info?.agents);
-  const skills = label(info?.skills);
-  const omp = label(info?.omp);
-  const directory = typeof info?.directory === 'string' ? itemText(info.directory) : '';
-  const location = directory ? `Started in: ${directory}` : '';
-  const authWarnings = Array.isArray(info?.authWarnings)
-    ? info.authWarnings.filter(value => typeof value === 'string').map(value => itemText(value)) : [];
-  const signInHint = 'Sign in from strm ai → Advanced → Setup';
-  const options = { color: Boolean(tty && color), trueColor: Boolean(tty && color && trueColor) };
-  const columns = Number.isFinite(width) ? Math.floor(width) : 0;
-  const brand = theme.symbols?.brand ?? '◆';
-  if (!tty || columns < 80 || !options.color) {
-    const detailWidth = columns > 0 ? Math.max(1, columns - 2) : 78;
-    const wrap = value => {
-      const rows = [];
-      let row = '', cells = 0;
-      for (const { segment } of GRAPHEMES.segment(value)) {
-        const width = graphemeWidth(segment);
-        if (row && cells + width > detailWidth) {
-          rows.push(row);
-          row = '';
-          cells = 0;
-        }
-        row += segment;
-        cells += width;
-      }
-      if (row) rows.push(row);
-      return rows;
-    };
-    const details = wrap([`providers ${providers} · ${agents} agents · ${skills} skills`, location]
-      .filter(Boolean).join(' · '))
-      .map(row => `  ${paint(palette.secondary, row, undefined, options)}`);
-    const warnings = authWarnings.flatMap(value => wrap(`⚠ ${value} → ${signInHint}`)
-      .map(row => `  ${paint(palette.attention, row, undefined, options)}`));
-    const credit = wrap(`powered by omp ${omp}`)
-      .map(row => `  ${paint(palette.dim, row, undefined, options)}`);
-    return [
-      (info?.wordmark === false ? paint(palette.text, `${brand} v${version}`, undefined, options)
-        : paint(palette.brand, `${brand} STRM AI`, undefined, { ...options, bold: true })
-          + paint(palette.secondary, ` · ${version}`, undefined, options))
-        + paint(palette.secondary, ` · ${model}`, undefined, options),
-      ...details,
-      ...warnings,
-      ...credit,
-    ];
-  }
-  const maxWidth = Math.max(...BANNER_LINES.map(line => line.length));
-  const wordmark = info?.wordmark === false ? [] : BANNER_LINES.map((line, y) => {
-    let row = '';
-    for (let x = 0; x < line.length; x++) {
-      const character = line[x];
-      if (character === ' ') {
-        row += character;
-        continue;
-      }
-      const t = (x / Math.max(1, maxWidth - 1)) * 0.85
-        + (y / Math.max(1, BANNER_LINES.length - 1)) * 0.15;
-      let rgb = lerpStops(BANNER_GRADIENT, t);
-      if ('╔╗╚╝═║'.includes(character)) rgb = rgb.map(value => roundEven(value * 0.55));
-      row += paint(rgb, character, undefined, options);
-    }
-    return `  ${row}`;
-  });
-  const fields = [
-    { text: `${brand} v${version}`, render: value => paint(palette.text, value, undefined, { ...options, bold: true }) },
-    { text: model, render: value => paint(palette.current, value, undefined, { ...options, bold: true }) },
-    { text: `providers ${providers}`, render: value => paint(palette.secondary, value, undefined, options) },
-    { text: `${agents} agents`, render: value => paint(palette.secondary, value, undefined, options) },
-    { text: `${skills} skills`, render: value => paint(palette.secondary, value, undefined, options) },
-  ];
-  if (location) fields.push({ text: location, render: value => paint(palette.secondary, value, undefined, options) });
-  const detailRows = [];
-  let detail = '';
-  let detailWidth = 2;
-  const pushDetail = () => {
-    if (detail) detailRows.push(`  ${detail}`);
-    detail = '';
-    detailWidth = 2;
-  };
-  for (const field of fields) {
-    const chunks = [];
-    let chunk = '';
-    let chunkWidth = 0;
-    for (const { segment } of GRAPHEMES.segment(field.text)) {
-      const cells = graphemeWidth(segment);
-      if (chunk && chunkWidth + cells > Math.max(1, columns - 2)) {
-        chunks.push(chunk);
-        chunk = '';
-        chunkWidth = 0;
-      }
-      chunk += segment;
-      chunkWidth += cells;
-    }
-    if (chunk) chunks.push(chunk);
-    for (let index = 0; index < chunks.length; index++) {
-      const value = chunks[index];
-      const separator = detail && index === 0 ? ' · ' : '';
-      if (detail && detailWidth + cellWidth(separator) + cellWidth(value) > columns) pushDetail();
-      const visibleSeparator = detail && index === 0 ? ' · ' : '';
-      detail += `${visibleSeparator ? paint(palette.dim, visibleSeparator, undefined, options) : ''}${field.render(value)}`;
-      detailWidth += cellWidth(visibleSeparator) + cellWidth(value);
-      if (index < chunks.length - 1) pushDetail();
-    }
-  }
-  pushDetail();
-  const warnings = authWarnings.flatMap(value => wrapBannerWarning(`⚠ ${value} → ${signInHint}`, columns)
-    .map(row => `  ${paint(palette.attention, row, undefined, options)}`));
-  return [
-    '',
-    ...(wordmark.length ? [...wordmark, ''] : []),
-    ...detailRows,
-    ...warnings,
-    `  ${paint(palette.dim, `powered by omp ${omp}`, undefined, options)}`,
-    '',
-  ];
-}
 
 function renderChatStatus(info, width) {
   const rows = [];
@@ -1212,6 +1048,31 @@ export function registerStorm(pi, { exec = execFile, now = Date.now, release = R
       };
     }, { overlay: true });
   };
+  if (!board) pi.registerCommand('auto', { description: 'Auto session · epic 123 | any', handler: async (args, ctx) => {
+    if (!ctx.hasUI || !main(ctx) || !ctx.isIdle() || !process.stdin.isTTY || !process.stdout.isTTY)
+      return notice(ctx, 'Auto requires an idle interactive chat', 'error');
+    const focus = args.trim();
+    if (focus && (focus.length > 36 || !/^(?:any|(?:epic +)?#?[1-9]\d{0,9})$/i.test(focus) ||
+        Number(focus.match(/\d+$/)?.[0]) > 0xffffffff))
+      return notice(ctx, 'Usage: /auto epic 123 | /auto any', 'error');
+    // Give the native session exclusive use of the tty, not the chat transcript.
+    const ok = await ctx.ui.custom((ui, _theme, _keys, done) => {
+      setImmediate(async () => {
+        try {
+          const success = await ui.suspend(() => new Promise(resolve => {
+            const child = spawn(STRM_CLI, ['__auto', focus], { stdio: 'inherit' });
+            child.once('error', () => resolve(false));
+            child.once('close', code => resolve(code === 0));
+          }));
+          done(success);
+        } catch {
+          done(false);
+        }
+      });
+      return { render: () => [], invalidate() {} };
+    });
+    if (!ok) notice(ctx, 'Auto session unavailable · check board setup and pickup status', 'error');
+  } });
   pi.registerCommand('activity', { description: 'Current turn reasoning and commands', handler: async (_args, ctx) => activity(ctx) });
   pi.registerShortcut?.('alt+t', { description: 'Activity', handler: async ctx => {
     if (pi.getShortcutConflict?.('alt+t')) return notice(ctx, 'Alt+T is assigned; use /activity', 'warning');
@@ -1319,47 +1180,6 @@ export function registerStorm(pi, { exec = execFile, now = Date.now, release = R
     if (estimate && event.message?.role === 'assistant') spent += modelCost(event.message.usage?.cost);
     checkProgress();
   });
-  let startupInfo;
-  if (process.env.STORM_LAUNCH_BANNER) {
-    const raw = process.env.STORM_LAUNCH_BANNER;
-    delete process.env.STORM_LAUNCH_BANNER;
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) startupInfo = parsed;
-    } catch {}
-  }
-  if (startupInfo) {
-    let visible = false;
-    let authWarnings = Array.isArray(startupInfo.authWarnings)
-      ? startupInfo.authWarnings.filter(value => typeof value === 'string') : [];
-    const setAuthWarnings = (warnings, ctx) => {
-      authWarnings = Array.isArray(warnings) ? warnings.filter(value => typeof value === 'string') : [];
-      if (authWarnings.length) {
-        ctx.ui.setWidget('storm-auth-warning', () => ({render: width => renderAuthWarningRows(authWarnings, width)}),
-          {placement: 'aboveEditor'});
-      } else {
-        ctx.ui.setWidget('storm-auth-warning', undefined);
-      }
-    };
-    const dismiss = (_event, ctx) => {
-      if (!visible || !main(ctx)) return;
-      ctx.ui.setWidget('storm-startup', undefined);
-      visible = false;
-      setAuthWarnings(authWarnings, ctx);
-    };
-    pi.on('session_start', (_event, ctx) => {
-      if (!main(ctx) || !ctx.hasUI || visible) return;
-      visible = true;
-      ctx.ui.setWidget('storm-startup', () => ({
-        render: width => renderLaunchBanner(startupInfo, {
-          width, tty: Boolean(process.stdout.isTTY),
-          actualModel: [ctx.model?.name, pi.getThinkingLevel?.()].filter(Boolean).join(' · reasoning '),
-        }),
-      }), { placement: 'aboveEditor' });
-    });
-    pi.on('input', dismiss);
-    pi.on('session_switch', dismiss);
-  }
   pi.on('session_start', rebuild);
   pi.on('session_switch', rebuild);
   pi.on('session_branch', rebuild);

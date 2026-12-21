@@ -128,6 +128,22 @@ pub(crate) struct PickupHolder {
     pub(crate) age: Option<PickupAge>,
 }
 
+#[derive(Clone)]
+pub(crate) struct BoardTopic {
+    pub(crate) number: u32,
+    pub(crate) node: String,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum BoardProgress {
+    RunningWorker,
+    Checks,
+    Publishing,
+    Landed,
+    Blocked,
+    Review,
+}
+
 pub(crate) enum PickupAge {
     Held(Duration),
     Process(Duration),
@@ -136,7 +152,15 @@ pub(crate) enum PickupAge {
 pub(crate) trait BoardHost {
     fn lock(&self) -> io::Result<Box<dyn SettingsLock>>;
     fn hand_pickup_holder(&self) -> Option<PickupHolder>;
-    fn prepare(&self, card: &crate::core::board::Card) -> io::Result<()>;
+    fn cancelled(&self) -> bool {
+        false
+    }
+    fn progress(&self, _phase: BoardProgress, _number: u32) {}
+    fn prepare(
+        &self,
+        card: &crate::core::board::Card,
+        topic: Option<&BoardTopic>,
+    ) -> io::Result<()>;
     fn run(
         &self,
         card: &crate::core::board::Card,

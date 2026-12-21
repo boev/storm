@@ -791,7 +791,6 @@ fn configure_agent_environment(
         .env("STORM_AGENT", "1")
         .env("STORM_DEFAULT_MODE", "humanless")
         .env("STORM_WORKSPACE_STATE", "")
-        .env("STORM_LAUNCH_BANNER", "")
         .env("STORM_SESSION_NAME", "")
         .env("STORM_UI", "")
         .env("PI_CODING_AGENT_DIR", path_string(&owner.directory)?)

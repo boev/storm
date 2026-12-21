@@ -8,37 +8,9 @@ import { fileURLToPath } from 'node:url';
 
 process.env.STORM_THEME = fileURLToPath(new URL('../themes/dusk.json', import.meta.url));
 process.env.STORM_VIEW = 'compact';
-const { registerStorm, render, renderLaunchBanner, withViewDirectory } = await import('../lib/storm.js');
+const { registerStorm, render, withViewDirectory } = await import('../lib/storm.js');
 
-const launch = { version: '2.0.0', model: 'configured/model', providers: 'both', agents: 5, skills: 6, omp: '19.4.0',
-  directory: '~/project/notes' };
-
-test('startup art requires a colored 80-column TTY; compact mode retains launch details', () => {
-  const art = readFileSync(new URL('../lib/banner.txt', import.meta.url), 'utf8').replace(/\n+$/u, '').split('\n');
-  const rows = renderLaunchBanner(launch, { width: 100, tty: true, color: true, trueColor: false, actualModel: 'actual-model' });
-  const plain = rows.map(row => row.replace(/\x1b\[[0-9;]*m/gu, ''));
-  assert.equal(plain[0], '');
-  assert.deepEqual(plain.slice(1, 1 + art.length).map(row => row.slice(2)), art);
-  assert.equal(plain[7], '');
-  assert.equal(plain[8], '  ◆ v2.0.0 · actual-model · providers both · 5 agents · 6 skills · Started in: ~/project/notes');
-  assert.equal(plain[9], '  powered by omp 19.4.0');
-  assert.equal(plain[10], '');
-  const expected = [
-    '◆ STRM AI · 2.0.0 · configured/model',
-    '  providers both · 5 agents · 6 skills · Started in: ~/project/notes',
-    '  powered by omp 19.4.0',
-  ];
-  const narrow = renderLaunchBanner(launch, { width: 79, tty: true, color: true });
-  assert.deepEqual(narrow.map(row => row.replace(/\x1b\[[0-9;]*m/gu, '')), expected);
-  assert.deepEqual(renderLaunchBanner(launch, { width: 100, tty: true, color: false }), expected);
-  assert.deepEqual(renderLaunchBanner(launch, { width: 100, tty: false, color: true }), expected);
-  const warned = renderLaunchBanner({...launch, authWarnings: ['Claude not signed in (Reviewer)']},
-    { width: 79, tty: true, color: false }).map(row => row.replace(/\x1b\[[0-9;]*m/gu, ''));
-  assert.ok(warned.some(row => row.includes('⚠ Claude not signed in (Reviewer)')));
-  assert.ok(warned.some(row => row.includes('Sign in from strm ai → Advanced → Setup')));
-  assert.ok(rows[1].includes('\x1b[38;5;189m█'));
-  assert.ok(rows[1].includes('\x1b[38;5;103m╗'));
-  assert.doesNotMatch(rows.join(''), /\x1b\[38;2;/);
+test('task progress shows the active phase and percentage', () => {
   const todo = { phase: 'Install', items: [{ text: 'Check', state: 'done' }, { text: 'Activate', state: 'open' }] };
   assert.match(render({ todo }, 0).at(-1), /Install.*50%/);
 });

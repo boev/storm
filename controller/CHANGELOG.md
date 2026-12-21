@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Auto session** follows one epic or the whole Ready queue from `strm ai` or `/auto` in a chat. Watch decisions, progress and the countdown in place. Press **M** for a still display.
+
 - **Advanced → 2** and dashboard **Automation** show when pickup ran, which card it claimed and why, or why it picked nothing. Open **Check history** for earlier decisions.
 - Auto sessions are grouped by topic. Each epic keeps its own conversation between milestones, even after switching epics or restarting. Select a running topic to watch or take over. Older mixed conversations are history only.
 - **Automatic Board Pickup** shows On or Off. The dashboard links each known topic to its GitHub issue.

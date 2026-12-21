@@ -25,6 +25,8 @@ const MAX_UNIX_SECONDS: u64 = 253_402_300_799;
 struct Check {
     at: u64,
     repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    epic: Option<u32>,
     decision: PickupDecision,
 }
 
@@ -72,10 +74,41 @@ pub(crate) fn record(
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
         .as_secs();
-    append(home, Check { at, repo, decision })
+    append(
+        home,
+        Check {
+            at,
+            repo,
+            epic: None,
+            decision,
+        },
+    )
 }
 
-fn visible_repo(repo: &str) -> bool {
+pub(crate) fn foreground_decision(
+    home: &Path,
+    started: SystemTime,
+    repo: &str,
+    epic: Option<u32>,
+    decision: PickupDecision,
+) -> String {
+    let check = Check {
+        at: started
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs(),
+        repo: Some(repo.to_ascii_lowercase()),
+        epic,
+        decision,
+    };
+    let mut line = describe(&check, false);
+    if append(home, check).is_err() {
+        line.push_str(" · History not saved");
+    }
+    line
+}
+
+pub(crate) fn visible_repo(repo: &str) -> bool {
     super::board_launch::valid_repo(repo) && crate::usecases::dash::safe_label(repo)
 }
 
@@ -130,6 +163,7 @@ fn describe(check: &Check, details: bool) -> String {
     use PickupDecision::*;
     let (mut text, skips) = match &check.decision {
         Paused => ("No pick · pickup paused".into(), None),
+        Cancelled => ("No pick · check cancelled".into(), None),
         Busy => ("No pick · pickup already busy".into(), None),
         Running(n) => (format!("No pick · #{n} already running"), None),
         BoardChanged(n) => (
@@ -170,6 +204,9 @@ fn describe(check: &Check, details: bool) -> String {
         if more > 0 {
             text.push_str(&format!(" · {more} more skipped"));
         }
+    }
+    if let Some(epic) = check.epic {
+        text.push_str(&format!(" · Epic #{epic}"));
     }
     if let Some(repo) = check.repo.as_deref().filter(|r| visible_repo(r)) {
         text.push_str(" · ");

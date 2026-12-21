@@ -46,6 +46,10 @@ else:
     method, endpoint = 'GET', args[-1]
 if (root / 'outage').exists():
     raise SystemExit(1)
+sibling = case == 'worker-focused' and (root / 'next-card').exists()
+if sibling:
+    assert '/issues/42' not in endpoint
+    endpoint = endpoint.replace('/issues/44', '/issues/42')
 
 def output(value):
     print(json.dumps(value))
@@ -99,6 +103,11 @@ if epic:
     body = epic_body.read_text()
 card = {'number': 42, 'node_id': 'N42', 'title': 'Fixture', 'body': body, 'state': 'open',
         'assignees': [{'login': 'builder'}], 'labels': [{'name': name} for name in labels]}
+if sibling:
+    card.update(number=44, node_id='N44')
+parents = [{**card, 'number': n, 'node_id': 'N' + str(n), 'body': '', 'labels': [{'name':'epic'}],
+            'state': 'closed' if n == 52 else 'open'}
+           for n in (50, 51, 52, 53)] if case == 'worker-focused' else []
 if case == 'worker-cancel' and (root / 'worker-started').exists():
     card['state'] = 'closed'
 if case == 'worker-cancel-publishing' and 'publishing' in prior:
@@ -120,14 +129,28 @@ if method == 'GET':
         output([[]])
     elif endpoint == repo + '/issues?state=all&per_page=100':
         assert args[5:-1] == ['--paginate', '--slurp']
-        if os.environ.get('FIXTURE_HOLD_PICKUP') == '1':
+        if os.environ.get('FIXTURE_HOLD_PICKUP') == '1' or (root / 'hold-list').exists():
             import time
             (root / 'pickup-held').touch()
             deadline = time.monotonic() + 10
             while not (root / 'release-pickup').exists():
                 assert time.monotonic() < deadline, 'fixture pickup not released'
                 time.sleep(0.01)
-        output([[]] if case == 'idle' else [[card]])
+        output([[]] if case == 'idle' else [[card, *parents]])
+    elif parents and endpoint in (repo + '/issues/' + str(p['number']) for p in parents):
+        output(next(p for p in parents if endpoint.endswith('/' + str(p['number']))))
+    elif parents and endpoint.endswith('/sub_issues?per_page=100'):
+        assert args[5:-1] == ['--paginate', '--slurp']
+        parent = int(endpoint.split('/')[-2])
+        link = {**card, 'repository_url': 'https://api.github.com/' + repo}
+        if parent == 51:
+            link.update(repository_url='https://api.github.com/repos/fixture/other', node_id='foreign')
+        removed = root / 'removed-link'
+        if parent == 53 and removed.exists():
+            output([[]])
+        else:
+            if parent == 53: removed.touch()
+            output([[], [link]])
     elif endpoint == 'repos/fixture/other/issues?state=all&per_page=100':
         output([[]])
     elif endpoint == repo + '/issues/42':
@@ -231,8 +254,8 @@ elif method == 'POST':
             for action in prior:
                 if action in ('ready', 'running', 'review', 'blocked'):
                     status = action.title()
-            nodes = [{'id': 'I42', 'isArchived': False, 'status': {'name': status},
-                'content': {'__typename': 'Issue', 'id': 'N42', 'number': 42, 'repository': {'nameWithOwner': project_repo}}}]
+            nodes = [{'id': 'I' + str(card['number']), 'isArchived': False, 'status': {'name': status},
+                'content': {'__typename': 'Issue', 'id': card['node_id'], 'number': card['number'], 'repository': {'nameWithOwner': project_repo}}}]
             output({'data': {'node': {'items': {'pageInfo': page, 'nodes': [] if case == 'idle' else nodes}}}})
         elif 'updateProjectV2ItemFieldValue' in query:
             option = variables['option']
@@ -240,11 +263,11 @@ elif method == 'POST':
             if case == 'worker-cargo-unavailable' and option == 'blocked' and 'blocked-failed' not in prior:
                 write('blocked-failed')
                 raise SystemExit(1)
-            assert variables == {'project': 'P1', 'field': 'F1', 'item': 'I42', 'option': option}
+            assert variables == {'project': 'P1', 'field': 'F1', 'item': 'I' + str(card['number']), 'option': option}
             write(option)
             if case == 'worker-ambiguous-status' and option == 'running':
                 raise SystemExit(1)
-            output({'data': {'updateProjectV2ItemFieldValue': {'projectV2Item': {'id': 'I42'}}}})
+            output({'data': {'updateProjectV2ItemFieldValue': {'projectV2Item': {'id': variables['item']}}}})
         else:
             raise SystemExit(1)
     else:
@@ -1437,6 +1460,204 @@ fn epic_lands_one_milestone_then_blocks_after_two_failures() -> io::Result<()> {
     Ok(())
 }
 #[test]
+fn foreground_auto_filters_stories_and_returns_to_waiting_after_landing() -> io::Result<()> {
+    worker_cases(&["worker-focused"])
+}
+
+#[test]
+#[ignore = "CI: real OMP in a loopback-only network namespace"]
+fn pinned_omp_auto_returns_terminal_to_the_same_chat() -> io::Result<()> {
+    let home = fixture()?;
+    let root = home.path();
+    fs::write(root.join("card-case"), "worker-focused")?;
+    fs::write(root.join("config/storm/storm.yml"), "version: 1\nupdate: {on_start: off}\nproviders: all\nboard: {repo: fixture/board, project: Test Board}\n")?;
+    let agent = root.join(".omp/agent");
+    fs::create_dir_all(&agent)?;
+    fs::write(
+        agent.join("models.yml"),
+        r#"{"providers":{"openai-codex":{"api":"openai-completions","baseUrl":"http://127.0.0.1:1/v1","apiKey":"fixture","models":[{"id":"card","name":"Fixture","contextWindow":128000,"maxTokens":4000}]}}}"#,
+    )?;
+    fixture_tool(
+        &super::pinned_omp_wrapper(&home)?,
+        "#!/bin/sh\nexec \"$STRM_PINNED_OMP\" \"$@\"\n",
+    )?;
+    let output = foreground_auto(&home, true)?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!root.join("writes").exists());
+    Ok(())
+}
+
+fn foreground_auto(home: &TempHome, chat: bool) -> io::Result<Output> {
+    let mut command = fixture_command("python3", home);
+    if chat {
+        command
+            .env(
+                "STRM_PINNED_OMP",
+                std::env::var_os("STRM_PINNED_OMP")
+                    .ok_or_else(|| io::Error::other("Missing pinned OMP"))?,
+            )
+            .env("OMP_SKIP_SETUP", "1")
+            .env_remove("PI_CODING_AGENT_DIR");
+    }
+    command
+        .env("PATH", format!("{}/bin:/usr/bin:/bin", home.path().display()))
+        .env("COLORTERM", "truecolor")
+        .args(["-c", r#"
+import os, pty, select, signal, subprocess, sys, termios, time
+from pathlib import Path
+binary = sys.argv[1]
+chat = sys.argv[2] == 'chat'
+pid, fd = pty.fork()
+if not pid:
+    termios.tcsetwinsize(0, (30, 98))
+    args = ['--new', '--model', 'openai-codex/card'] if chat else []
+    os.execv(binary, [binary, 'ai', *args])
+pending = b''
+def see(expected, timeout=12):
+    global pending
+    deadline = time.monotonic() + timeout
+    while expected not in pending:
+        if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
+            states = [s for s in (b'No pick', b'Paused', b'Board unavailable', b'Blocked', b'Pickup stopped', b'Run interrupted', b'board changed', b'before claim', b'Failed') if s in pending]
+            raise AssertionError((expected, states))
+        pending += os.read(fd, 8192)
+        assert b'fixture private tool payload' not in pending
+    before, _, pending = pending.partition(expected)
+    return before
+def send(keys):
+    os.write(fd, keys)
+try:
+    if chat:
+        see(b'Fixture')
+        send(b'/auto epic 51')
+        time.sleep(0.1)
+        send(b'\r')
+        see(b'Enter Start')
+        see(b'epic 51')
+        send(b'\r')
+        see(b'No pick')
+        see(b'Next check in')
+        send(b'\x1b')
+        see(b'Fixture')
+        send(b'/auto any')
+        time.sleep(0.1)
+        send(b'\r')
+        see(b'Enter Start')
+        see(b'any')
+        send(b'\x1b')
+        see(b'Fixture')
+        sys.exit(0)
+    assert b'Auto session' in see(b'Choice [1]: ')
+    send(b'4\r')
+    see(b'Auto-pick')
+    send(b'0\r')
+    see(b'positive epic number')
+    send(b'epic #52\r')
+    see(b'Epic unavailable')
+    see(b'Paused')
+    send(b'f')
+    see(b'Auto-pick')
+    send(b'epic #51\r')
+    see(b'Paused')
+    send(b'p')
+    see(b'No pick')
+    see(b'Next check in 45s')
+    a = see(b'Next check in 45s')
+    b = see(b'Next check in 45s')
+    assert b'38;2;' in a and a != b
+    send(b'm')
+    see(b'Motion off')
+    Path('outage').touch()
+    send(b'\r')
+    see(b'Board unavailable')
+    see(b'Next check in')
+    Path('outage').unlink()
+    send(b'\r')
+    see(b'No pick')
+    see(b'Next check in')
+    send(b'p')
+    see(b'Paused')
+    tick = subprocess.run([binary, 'board', 'tick'], capture_output=True, timeout=6)
+    assert tick.returncode == 0 and b'held by pid' in tick.stdout
+    assert not Path('writes').exists()
+    send(b'f')
+    see(b'Auto-pick')
+    send(b'53\r')
+    see(b'Paused')
+    send(b'p')
+    see(b'board changed before claiming #42')
+    see(b'Next check in')
+    assert not Path('writes').exists()
+    send(b'f')
+    see(b'Auto-pick')
+    Path('hold-list').touch()
+    send(b'50\r')
+    see(b'Checking')
+    deadline = time.monotonic() + 8
+    while not Path('pickup-held').exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    send(b'p')
+    see(b'Pausing after current work')
+    Path('release-pickup').touch()
+    assert b'Run interrupted' not in see(b'Paused')
+    assert not Path('writes').exists()
+    profile = Path('config/storm/storm.yml')
+    saved = profile.read_text()
+    profile.write_text(saved.replace('board:\n', 'board:\n  paused: true\n'))
+    send(b'P')
+    see(b'Automatic Board Pickup off')
+    see(b'Paused')
+    assert not Path('writes').exists()
+    profile.write_text(saved)
+    send(b'p')
+    see(b'Picked #42')
+    see(b'Running worker #42')
+    see(b'Checks #42')
+    see(b'Publishing #42')
+    see(b'No pick', 20)
+    see(b'Next check in')
+    assert Path('writes').read_text().splitlines().count('claim') == 1
+    Path('writes').rename('first-writes')
+    Path('comments').rename('first-comments')
+    Path('next-card').touch()
+    send(b'\r')
+    see(b'Picked #44')
+    see(b'Running worker #44')
+    send(b'p')
+    see(b'Pausing after current work')
+    see(b'Paused', 20)
+    assert Path('writes').read_text().splitlines().count('claim') == 1
+    send(b'f')
+    see(b'Auto-pick')
+    send(b'any\r')
+    see(b'Any Ready story')
+    see(b'Paused')
+    send(b'p')
+    see(b'No pick')
+    see(b'Next check in')
+    send(b'\x1b')
+    see(b'Choice [1]: ')
+    send(b'\x1b')
+    assert os.waitpid(pid, 0)[1] == 0
+    pid = 0
+    assert termios.tcgetattr(fd)[3] & termios.ECHO
+finally:
+    if pid:
+        os.killpg(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+    os.close(fd)
+"#])
+        .arg(super::selected_binary())
+        .arg(if chat { "chat" } else { "menu" })
+        .output()
+}
+
+#[test]
 fn worker_only_lands_a_reviewed_candidate_that_passes_owner_checks() -> io::Result<()> {
     worker_cases(&[
         "worker-approve",
@@ -1636,7 +1857,27 @@ description: Isolated test workflow.
                 format!("{}:/usr/bin:/bin", root.join("bin").display()),
             )
             .env("LANG", "C.UTF-8");
-        let output = if case == "worker-approve" {
+        let output = if case == "worker-focused" {
+            let output = foreground_auto(&home, false)?;
+            if output.status.success() {
+                let status = super::dash::pickup_status(&home)?;
+                assert_eq!(status["session"]["label"], "Epic #50 · fixture/board");
+                assert_eq!(
+                    status["session"]["recent"][0][1],
+                    "Story #44 · Worker finished"
+                );
+                assert_eq!(
+                    status["session"]["recent"][1][1],
+                    "Story #42 · Worker finished"
+                );
+                assert!(status["lastPick"][1]
+                    .as_str()
+                    .is_some_and(|s| s.contains("Picked #44") && s.contains("Epic #50")));
+                assert_eq!(remote_note(&root.join("origin"), "card/44")?, None);
+                assert!(fs::read_to_string(root.join("first-writes"))?.contains("agent:review"));
+            }
+            output
+        } else if case == "worker-approve" {
             run_with_competing_pickup(&home, &mut command)?
         } else if case == "worker-takeover" {
             run_with_takeover(&home, &mut command)?
@@ -1668,6 +1909,7 @@ description: Isolated test workflow.
         let approved = matches!(
             case,
             "worker-approve"
+                | "worker-focused"
                 | "worker-rebase"
                 | "worker-finish-terminal"
                 | "worker-unknown-push"
@@ -1807,6 +2049,7 @@ description: Isolated test workflow.
             remote_note(&origin, "card/42")?.as_deref(),
             match case {
                 "worker-approve"
+                | "worker-focused"
                 | "worker-rebase"
                 | "worker-finish-terminal"
                 | "worker-host-check-pass" => None,
@@ -2126,8 +2369,9 @@ if any(op in args for op in ("clone", "fetch", "push", "ls-remote")):
     if main_push:
         assert "--atomic" in args
         assert any(item.startswith("--force-with-lease=refs/heads/main:") for item in args)
-        assert any(item.startswith("--force-with-lease=refs/heads/card/42:") for item in args)
-        assert ":refs/heads/card/42" in args
+        branch = "card/44" if (root / "card-case").read_text() == "worker-focused" and (root / "next-card").exists() else "card/42"
+        assert any(item.startswith(f"--force-with-lease=refs/heads/{branch}:") for item in args)
+        assert f":refs/heads/{branch}" in args
         if (root / "card-case").read_text() == "worker-unconfirmed-push":
             with (root / "pushes").open("a") as log:
                 log.write("main\n")
@@ -2197,13 +2441,21 @@ def start():
     if resumed:
         state["sessionFile"] = str(transcript)
     response(request("get_state"), **state)
-    if resumed and case != "worker-epic":
+    if resumed and case not in ("worker-epic", "worker-focused"):
         response(request("clear_context"), droppedCount=1)
         state["messageCount"] = 0
         response(request("get_state"), **state)
     item = request("prompt")
     task = Path(os.environ["STRM_BOARD_TASK"]).read_text()
     assert json.loads(task)["tag"] == "auto" and item["message"].endswith(task)
+    if case == "worker-focused":
+        assert resumed == (root / "next-card").exists()
+        assert json.loads(task)["number"] == (44 if resumed else 42)
+        if resumed:
+            history = transcript.read_text().splitlines()
+            assert json.loads(history[0])["id"] == sid
+            assert json.loads(history[1])["number"] == 42
+            assert not any("reset_boundary" in line for line in history)
     if case == "worker-epic":
         assert resumed == ("Land the first item" not in json.loads(task)["body"])
         if resumed:
@@ -2215,7 +2467,7 @@ def start():
         transcript.chmod(0o600)
         if not resumed:
             log.write(json.dumps({"type":"session", "id":sid, "cwd":cwd}) + "\n")
-        if resumed and case != "worker-epic":
+        if resumed and case not in ("worker-epic", "worker-focused"):
             log.write('{"type":"reset_boundary"}\n')
         log.write(task + "\n")
     response(item)
@@ -2377,6 +2629,8 @@ else:
         for directory in (work / "src/.drafts", work / "outside"):
             directory.mkdir()
             (directory / "before").write_text("scratch\n")
+    if case == "worker-focused" and (root / "next-card").exists():
+        (work / "src/second").write_text("another story\n")
     if case == "worker-epic" and first:
         (work / "src/obsolete").unlink()
     if case == "worker-epic" and not first:

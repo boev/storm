@@ -100,7 +100,7 @@ fn auto_rows(home: &Path, owner: Option<Option<u32>>, history: bool) -> (Vec<Val
     let (topics, incomplete) = auto_ui::topics(home, owner, history);
     let rows = topics.into_iter().take(if history { usize::MAX } else { 1 }).map(|topic| {
         let latest = &topic.runs[0];
-        let recent: Vec<_> = topic.runs.iter().take(12).map(|r| (r.started, r.result)).collect();
+        let recent: Vec<_> = topic.runs.iter().take(12).map(|r| (r.started, r.detail())).collect();
         json!({"kind":"Auto", "label":topic.label, "repo":topic.repo, "card":topic.number, "live":topic.live,
             "model":topic.model, "result":latest.result, "end":latest.started.map(|s| s * 1000),
             "count":topic.runs.len(), "recent":recent})

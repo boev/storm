@@ -1,5 +1,7 @@
 use std::{ffi::OsString, io};
 
+pub(crate) mod foreground;
+
 use crate::{
     adapters::{
         automation::{self, pickup_on},

@@ -28,7 +28,7 @@ pub(crate) fn logo(truecolor: bool) -> String {
                 if "╔╗╚╝═║".contains(ch) {
                     rgb = rgb.map(|channel| round_even(f64::from(channel) * 0.55));
                 }
-                paint(&mut output, &ch.to_string(), rgb, truecolor, false);
+                paint(&mut output, ch, rgb, truecolor, false);
             }
             output.push('\n');
         }
@@ -125,7 +125,7 @@ pub(crate) fn versions(
         };
         paint(
             &mut output,
-            &format!("  {mark} {version}"),
+            format_args!("  {mark} {version}"),
             rgb,
             truecolor,
             true,
@@ -155,7 +155,7 @@ pub(crate) fn versions(
         let label = format!("  {mark} {name:<8}  ");
         if let Some(theme) = &palette {
             let rgb = if checked { theme.done } else { theme.secondary };
-            paint(&mut output, &label, rgb, truecolor, false);
+            paint(&mut output, label, rgb, truecolor, false);
         } else {
             output.push_str(&label);
         }
@@ -215,11 +215,13 @@ pub(super) fn clean(value: &str) -> String {
 
 pub(super) struct Theme {
     gradient: Vec<[u8; 3]>,
-    text: [u8; 3],
+    pub(super) pulse: [u8; 3],
+    pub(super) back: [u8; 3],
+    pub(super) text: [u8; 3],
     pub(super) done: [u8; 3],
     pub(super) attention: [u8; 3],
     pub(super) error: [u8; 3],
-    secondary: [u8; 3],
+    pub(super) secondary: [u8; 3],
 }
 
 pub(super) fn theme() -> Option<Theme> {
@@ -245,6 +247,8 @@ pub(super) fn theme() -> Option<Theme> {
         .collect::<Option<Vec<_>>>()?;
     Some(Theme {
         gradient,
+        pulse: color("pulse")?,
+        back: color("back")?,
         text: color("text")?,
         done: color("done")?,
         attention: color("attention")?,
@@ -265,7 +269,7 @@ fn parse_hex(value: &str) -> Option<[u8; 3]> {
     ])
 }
 
-fn interpolate(stops: &[[u8; 3]], t: f64) -> [u8; 3] {
+pub(super) fn interpolate(stops: &[[u8; 3]], t: f64) -> [u8; 3] {
     if stops.is_empty() {
         return [0; 3];
     }
@@ -288,7 +292,13 @@ fn round_even(value: f64) -> u8 {
     value.round_ties_even().clamp(0.0, 255.0) as u8
 }
 
-pub(super) fn paint(output: &mut String, text: &str, rgb: [u8; 3], truecolor: bool, bold: bool) {
+pub(super) fn paint(
+    output: &mut String,
+    text: impl std::fmt::Display,
+    rgb: [u8; 3],
+    truecolor: bool,
+    bold: bool,
+) {
     if truecolor {
         let _ = write!(
             output,

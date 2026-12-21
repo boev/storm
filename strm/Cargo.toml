@@ -1,7 +1,8 @@
 [package]
 name = "strm"
-version = "2.0.4"
+version = "2.0.5"
 edition = "2021"
+license = "Apache-2.0"
 
 [dependencies]
 crossterm = { version = "0.29", default-features = false, features = ["events"] } # Terminal keys and geometry for the launch menu.

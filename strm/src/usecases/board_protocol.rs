@@ -364,6 +364,45 @@ pub(crate) fn issue(gh: &dyn GitHub, ctx: &Context, n: u32) -> io::Result<Value>
     )
 }
 
+pub(crate) fn sub_issues(
+    gh: &dyn GitHub,
+    ctx: &Context,
+    parent: u32,
+) -> io::Result<BTreeMap<u32, String>> {
+    let rows = rows(gh.rest(
+        "GET",
+        &format!("repos/{}/issues/{parent}/sub_issues?per_page=100", ctx.repo),
+        None,
+        true,
+    )?)?;
+    let mut nodes = std::collections::BTreeSet::new();
+    let mut local = BTreeMap::new();
+    for row in &rows {
+        let number = get(row, "number")
+            .and_then(unsigned)
+            .and_then(|number| u32::try_from(number).ok())
+            .filter(|number| *number > 0)
+            .ok_or_else(|| invalid("GitHub returned an invalid sub-issue number"))?;
+        let node = required_string(row, "node_id")?;
+        let repository = required_string(row, "repository_url")?;
+        let Some(repository) = repository.strip_prefix("https://api.github.com/repos/") else {
+            return Err(invalid("GitHub returned an invalid sub-issue repository"));
+        };
+        split_repo(repository)?;
+        if !repository.eq_ignore_ascii_case(&ctx.repo) {
+            continue;
+        }
+        if node.is_empty()
+            || node.len() > 255
+            || !nodes.insert(node)
+            || local.insert(number, node.to_owned()).is_some()
+        {
+            return Err(invalid("GitHub returned an invalid sub-issue identity"));
+        }
+    }
+    Ok(local)
+}
+
 pub(super) fn update_body(
     gh: &dyn GitHub,
     ctx: &Context,

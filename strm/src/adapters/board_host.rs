@@ -4,6 +4,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
@@ -26,7 +27,9 @@ use crate::{
         setup::string,
         yaml::{self, Mapping, Value},
     },
-    ports::{BoardHost, Files, LandingNotice, PickupHolder, SettingsLock},
+    ports::{
+        BoardHost, BoardProgress, BoardTopic, Files, LandingNotice, PickupHolder, SettingsLock,
+    },
     usecases::board::Outcome,
 };
 
@@ -39,6 +42,8 @@ pub(crate) struct Host<'a> {
     repo: &'a str,
     state: PathBuf,
     prepared: RefCell<Option<Prepared>>,
+    progress: Option<&'a dyn Fn(String)>,
+    cancelled: Option<&'a AtomicBool>,
 }
 
 struct Prepared {
@@ -51,6 +56,7 @@ struct Prepared {
     execution: String,
     checks: Vec<Check>,
     deadline: Instant,
+    topic: Option<BoardTopic>,
 }
 
 struct Check {
@@ -179,7 +185,34 @@ impl<'a> Host<'a> {
                 .join("board")
                 .join(repo.to_ascii_lowercase()),
             prepared: RefCell::new(None),
+            progress: None,
+            cancelled: None,
         }
+    }
+
+    pub(crate) fn with_progress(
+        mut self,
+        progress: &'a dyn Fn(String),
+        cancelled: &'a AtomicBool,
+    ) -> Self {
+        self.progress = Some(progress);
+        self.cancelled = Some(cancelled);
+        self
+    }
+
+    fn progress(&self, phase: BoardProgress, number: u32) {
+        let Some(progress) = self.progress else {
+            return;
+        };
+        let phase = match phase {
+            BoardProgress::RunningWorker => "Running worker",
+            BoardProgress::Checks => "Checks",
+            BoardProgress::Publishing => "Publishing",
+            BoardProgress::Landed => "Landed",
+            BoardProgress::Blocked => "Blocked",
+            BoardProgress::Review => "Review",
+        };
+        progress(format!("{phase} #{number}"));
     }
 
     fn scan(&self, cwd: &Path, bytes: Option<&[u8]>) -> io::Result<()> {
@@ -222,7 +255,12 @@ impl<'a> Host<'a> {
         Ok(())
     }
 
-    fn plan(&self, card: &Card, skills: Selection) -> io::Result<Prepared> {
+    fn plan(
+        &self,
+        card: &Card,
+        skills: Selection,
+        topic: Option<&BoardTopic>,
+    ) -> io::Result<Prepared> {
         let hours = integer(self.settings, "safety_ceiling_hours").unwrap_or(3);
         let deadline = Instant::now() + Duration::from_secs(hours * 3600);
         let omp = launch::Tools::resolve(&self.location.home)?.omp;
@@ -287,10 +325,14 @@ impl<'a> Host<'a> {
         }
         let execution = model_execution_line(&model, model_source, &execution_roles);
         let is_epic = crate::core::board_epic::is_epic(card);
+        let (topic_number, topic_is_epic, topic_node) = topic
+            .map_or((card.number, is_epic, card.node.as_str()), |topic| {
+                (topic.number, true, topic.node.as_str())
+            });
         board_auto::preflight(
             &self.location.home,
-            (self.repo, card.number, is_epic),
-            &card.node,
+            (self.repo, topic_number, topic_is_epic),
+            topic_node,
         )?;
         let checks = checks(self.settings, self.repo);
         if checks.is_empty() {
@@ -308,6 +350,7 @@ impl<'a> Host<'a> {
             execution,
             checks,
             deadline,
+            topic: topic.cloned(),
         })
     }
 
@@ -370,14 +413,21 @@ impl<'a> Host<'a> {
             Ok(())
         };
         let branch = format!("https://github.com/{}/tree/{}", self.repo, workflow.branch);
+        let (topic_number, topic_is_epic, topic_node) = plan
+            .topic
+            .as_ref()
+            .map_or((card.number, plan.is_epic, card.node.as_str()), |topic| {
+                (topic.number, true, topic.node.as_str())
+            });
         let auto = board_auto::ensure(
             &self.location.home,
             &plan.model,
-            (self.repo, card.number, plan.is_epic),
-            &card.node,
+            (self.repo, topic_number, topic_is_epic),
+            topic_node,
         )?;
         board_auto::workspace(&auto)?;
         board_auto::transcript(&auto)?;
+        self.progress(BoardProgress::RunningWorker, card.number);
         let result = board_runtime::run(board_runtime::Request {
             home: &self.location.home,
             work: &checkout.work,
@@ -395,7 +445,7 @@ impl<'a> Host<'a> {
             seconds: seconds(plan.deadline)?,
             max_cost: plan.cost.as_deref(),
             auto: &auto,
-            is_epic: plan.is_epic,
+            is_epic: topic_is_epic,
             checkpoint: &checkpoint,
         });
         let (mut outcome, blocker) = match result {
@@ -467,6 +517,7 @@ impl<'a> Host<'a> {
             return Ok(outcome);
         }
         let snapshot = checkout.check_projection(&candidate)?;
+        self.progress(BoardProgress::Checks, card.number);
         for check in &plan.checks {
             let require_host_scenarios = self.repo.eq_ignore_ascii_case("boev/storm")
                 && check.cwd == "strm"
@@ -501,6 +552,7 @@ impl<'a> Host<'a> {
         let notify = |target: &str, landed: &str, retained: &str| {
             announce(target, landed, retained, &outcome.followups)
         };
+        self.progress(BoardProgress::Publishing, card.number);
         match checkout.land(&Gh, &candidate, &outcome.summary, confirm, &notify) {
             Ok(landed) => {
                 outcome
@@ -530,7 +582,24 @@ impl BoardHost for Host<'_> {
         board_auto::hand_pickup_holder(&self.location.home)
     }
 
-    fn prepare(&self, card: &Card) -> io::Result<()> {
+    fn cancelled(&self) -> bool {
+        if self
+            .cancelled
+            .is_some_and(|cancelled| cancelled.load(Ordering::Acquire))
+        {
+            return true;
+        }
+        self.cancelled.is_some()
+            && !user_settings(self.location).is_ok_and(|settings| {
+                settings == *self.settings && super::automation::pickup_on(&settings)
+            })
+    }
+
+    fn progress(&self, phase: BoardProgress, number: u32) {
+        Host::progress(self, phase, number);
+    }
+
+    fn prepare(&self, card: &Card, topic: Option<&BoardTopic>) -> io::Result<()> {
         let skills = board_skills::checked(
             &self.location.home,
             self.settings,
@@ -565,7 +634,7 @@ impl BoardHost for Host<'_> {
         for (_, text) in &skills.sources {
             self.scan(&self.location.home, Some(text.as_bytes()))?;
         }
-        *self.prepared.borrow_mut() = Some(self.plan(card, skills)?);
+        *self.prepared.borrow_mut() = Some(self.plan(card, skills, topic)?);
         Ok(())
     }
 

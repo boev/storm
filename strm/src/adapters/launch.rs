@@ -270,7 +270,6 @@ impl Tools {
             "STRM_RESUME_VERIFY_BIN",
             "STORM_PYTHON",
             "STORM_SESSION_NAME",
-            "STORM_LAUNCH_BANNER",
             "STORM_WORKSPACE_STATE",
         ] {
             command.env_remove(name);

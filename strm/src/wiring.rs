@@ -271,6 +271,9 @@ fn execute_launch(command: Command) -> ResultView {
                 output: String::new(),
             }
         }
+        Command::AutoSession(focus) => profile::locate()
+            .and_then(|location| crate::wiring_board::foreground::open(&location, &focus))
+            .map(|()| launch::Output::success(String::new())),
         Command::DictateDecode => {
             crate::adapters::dictate_decode::run().map(|()| launch::Output::success(String::new()))
         }
@@ -351,15 +354,15 @@ impl SystemLaunch {
         }
         prompt::show_versions(&self.tools, model, self.freshness(request))?;
         loop {
-            let sections = [(
-                "",
-                vec![
-                    "New session".into(),
-                    RESUME_SESSIONS.into(),
-                    "Advanced ›".into(),
-                ],
-            )];
-            match prompt::choose(&sections)? {
+            let mut rows = vec![
+                "New session".into(),
+                RESUME_SESSIONS.into(),
+                "Advanced ›".into(),
+            ];
+            if !request.dry_run {
+                rows.push("Auto session · Epic or any Ready story".into());
+            }
+            match prompt::choose(&[("", rows)])? {
                 Some(0) => {
                     let ask = native::field(&self.initial, "setup")
                         .and_then(|setup| native::field(setup, "ask_folder"))
@@ -379,6 +382,11 @@ impl SystemLaunch {
                 Some(2) => {
                     if let Some(target) = self.choose_advanced(request.dry_run)? {
                         return Ok(Some(target));
+                    }
+                }
+                Some(3) if !request.dry_run => {
+                    if let Err(error) = crate::wiring_board::foreground::open(&self.location, "") {
+                        eprintln!("Auto session: {error}");
                     }
                 }
                 _ => return Ok(None),
