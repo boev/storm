@@ -222,7 +222,7 @@ pub(crate) fn show_versions(
     stdout.flush()
 }
 
-fn colors(interactive: bool) -> (bool, bool) {
+pub(crate) fn colors(interactive: bool) -> (bool, bool) {
     let color = interactive && std::env::var_os("NO_COLOR").is_none();
     let truecolor = color
         && std::env::var("COLORTERM").is_ok_and(|value| {

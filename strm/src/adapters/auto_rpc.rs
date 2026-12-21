@@ -41,13 +41,20 @@ pub(super) fn run(
 ) -> io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let mut log = events(directory)?;
-    let (repo, number) = card;
+    let (repo, story) = card;
+    let number = match super::board_auto::topic(directory)? {
+        Some((_, parent, true)) => parent,
+        _ => story,
+    };
     writeln!(log, "{repo} #{number} · starting")?;
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(io::Error::other)?
         .as_secs();
     writeln!(log, "Started at {started}")?;
+    if story != number {
+        writeln!(log, "Story #{story}")?;
+    }
     let mut child = command
         .process_group(0)
         .stdin(Stdio::piped())

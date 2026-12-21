@@ -28,6 +28,7 @@ const VERSION_INTERRUPTED: &str = "8.0.0";
 const VERSION_STARTUP_UPDATE: &str = "9.0.0";
 const VERSION_BAD_BINARY: &str = "10.0.0";
 const VERSION_ENDLESS: &str = "11.0.0";
+const VERSION_MISSING_POLICY: &str = "12.0.0";
 
 struct ReleaseServer {
     address: SocketAddr,
@@ -276,7 +277,6 @@ fn archive(home: &TempHome, version: &str, tools: &ToolSet) -> io::Result<Vec<u8
     for (relative, contents) in [
         ("templates/AGENTS.md", "# Synthetic release fixture\n"),
         ("templates/STARTUP.md", "Synthetic startup fixture.\n"),
-        ("lib/storm.js", "// Synthetic release fixture.\n"),
         ("lib/rtk.mjs", "// Synthetic release fixture.\n"),
         ("specialists/agents/advisor.md", "# Synthetic fixture\n"),
         ("specialists/agents/coder.md", "# Synthetic fixture\n"),
@@ -297,6 +297,13 @@ fn archive(home: &TempHome, version: &str, tools: &ToolSet) -> io::Result<Vec<u8
         "controller/templates/board/skills/autonomous-execution/SKILL.md",
         "controller/catalog/skills/strm-playbook/SKILL.md",
         "controller/catalog/skills/trunk-based-dev/SKILL.md",
+        "controller/lib/storm.js",
+        "controller/lib/storm-decisions.mjs",
+        "controller/lib/storm-dictate.mjs",
+        "controller/policies/normal.md",
+        "controller/policies/humanless.md",
+        "controller/themes/dusk.json",
+        "controller/themes/progress.palette.json",
         "controller/lib/storm-board-tool.mjs",
         "controller/lib/storm-board-mcp.mjs",
         "packs/board/SKILL.md",
@@ -308,6 +315,9 @@ fn archive(home: &TempHome, version: &str, tools: &ToolSet) -> io::Result<Vec<u8
                 .ok_or_else(|| io::Error::other("package asset has no parent"))?,
         )?;
         fs::copy(product.join(relative), destination)?;
+    }
+    if version == VERSION_MISSING_POLICY {
+        fs::remove_file(root.join("policies/humanless.md"))?;
     }
     let pin = |name: &str, channel: bool| -> io::Result<String> {
         let artifact = tools
@@ -344,6 +354,8 @@ fn archive(home: &TempHome, version: &str, tools: &ToolSet) -> io::Result<Vec<u8
             "lock.json",
             "templates",
             "lib",
+            "policies",
+            "themes",
             "specialists",
             "catalog",
             "packs",
@@ -526,6 +538,7 @@ fn verified_release_install_upgrade_failures_and_uninstall_preserve_user_state()
     publish(&server, &home, VERSION_BAD_PROFILE, true, &tools)?;
     publish(&server, &home, VERSION_BAD_BINARY, true, &tools)?;
     publish(&server, &home, VERSION_ENDLESS, true, &tools)?;
+    publish(&server, &home, VERSION_MISSING_POLICY, true, &tools)?;
     publish_duplicate_checksum(&server, &home, VERSION_DUPLICATE_CHECKSUM, &tools)?;
     publish(&server, &home, VERSION_LATEST, true, &tools)?;
 
@@ -635,6 +648,11 @@ fn verified_release_install_upgrade_failures_and_uninstall_preserve_user_state()
     let latest_active = current_target(&home)?;
     assert_ne!(latest_active, active);
     assert!(String::from_utf8_lossy(&latest.stdout).contains("STRM 4.0.0 → 7.0.0"));
+
+    let incomplete = get_output(&home, &server, VERSION_MISSING_POLICY)?;
+    assert!(!incomplete.status.success());
+    assert!(String::from_utf8_lossy(&incomplete.stderr).contains("policies/humanless.md"));
+    assert_unchanged(&home, &latest_active)?;
 
     let wrong_binary = get_output(&home, &server, VERSION_BAD_BINARY)?;
     assert!(!wrong_binary.status.success());
@@ -1378,7 +1396,12 @@ fn local_source_fixture(home: &TempHome) -> io::Result<(PathBuf, &'static [u8], 
     fs::create_dir_all(&product)?;
     let copied = Command::new("cp")
         .arg("-R")
-        .args([source.join("controller"), source.join("packs")])
+        .args([
+            source.join("controller"),
+            source.join("packs"),
+            source.join("LICENSE"),
+            source.join("LICENSE-MIT"),
+        ])
         .arg(&product)
         .status()?;
     assert!(copied.success());

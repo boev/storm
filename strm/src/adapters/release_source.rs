@@ -706,17 +706,27 @@ fn package_source(
     for name in [
         "catalog",
         "lib",
+        "policies",
         "specialists",
         "templates",
-        "themes",
         "lock.json",
-        "banner.txt",
         "CHANGELOG.md",
     ] {
         let path = product.join(name);
         if path.exists() {
             fs::rename(path, package.join(name))?;
         }
+    }
+    fs::create_dir(package.join("themes"))?;
+    for name in [
+        "themes/dusk.json",
+        "themes/progress.palette.json",
+        "themes/Archivo-OFL.txt",
+    ] {
+        fs::rename(product.join(name), package.join(name))?;
+    }
+    for name in ["LICENSE", "LICENSE-MIT"] {
+        fs::rename(source.join(name), package.join(name))?;
     }
     let board_skill = source.join("packs/board/SKILL.md");
     SystemFiles::owned_regular(&board_skill)?;

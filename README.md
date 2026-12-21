@@ -4,10 +4,12 @@ STRM is a Rust CLI for OMP sessions, setup, skills, a GitHub board, and a local 
 
 ## Run from source
 
-On Linux with Rust, Git, curl and Bubblewrap, run from the checkout root:
+Use a clean Linux checkout with at least two commits. The checks use Rust 1.100.0 with rustfmt and Clippy, a system C linker, Git, Python 3.11+, Node 18.19+, curl and Bubblewrap with nested namespaces. From the checkout root:
 
 ```sh
 cargo fetch --locked --manifest-path strm/Cargo.toml
+./strm/check.sh
+node --experimental-default-type=module --test controller/tests/*.test.mjs
 export STRM_INSTALL_DIR="$HOME/.local/strm-dev"
 ./install.sh --dev
 "$STRM_INSTALL_DIR/strm" update
@@ -36,6 +38,8 @@ Each Linux release fixes OMP, RTK and Gitleaks for your architecture. A newer ca
 - On a fresh install, use `/login` and `/model` inside OMP, or **Advanced → Setup** for guided sign-in. If the provider is missing, choose **Sign in to another provider with OMP**. After sign-in, choose the account, model and reasoning level. `strm models --json` lists the catalog. Without Storm model overrides, OMP keeps its native model choices.
 - If an older workspace shows **reconnect** after a filesystem remount, select a chat and type `RESTORE` only if you recognize the same checkout. Enter cancels. This reconnects earlier chats in that folder, not chats from before its original setup.
 - `strm ai 42` opens a configured board card. **Advanced → Automation · Checks and sessions** shows the latest pickup decision and next check. Open **Check history** for earlier decisions, or select a topic for its recent runs. **Watch live** and **Take over** are available on a running card. Esc stops watching.
+- **Auto session** in `strm ai`, or `/auto` in an idle chat: enter `epic 150` to follow an open epic and its direct GitHub sub-issues in the same repository, or `any` for the whole Ready queue. `/auto epic 150` and `/auto any` prefill the choice. Enter starts pickup under the existing board rules. The session checks again after work finishes and every 45 seconds when idle, without a model call to wait.
+- Press **P** to pause or resume, **F** to switch focus, **Enter** to check now, **M** to toggle motion, or **Esc** to leave. Claimed work finishes first. While open, even when paused, the session holds pickup for this installation. Leaving releases it to the existing timer. No timer or pickup settings change.
 - Each epic resumes its own conversation across milestones, other cards and restarts. A model change or **Rotate session** starts a fresh conversation. Older mixed sessions stay in history only. **Worker finished** means the model finished its turn; the board report records whether the change landed.
 - **Automatic Board Pickup** selects On or Off. Off prevents new automatic claims; it does not cancel running work. On does not start or install a timer.
 - **Advanced → Dashboard and Configs → Automation** shows pickup decisions and one row per topic. Expand a row for recent runs and the GitHub issue. In **Config**, search for **Ask for folder** to choose a folder each time you select **New session**. By default it uses the current workspace.
@@ -69,4 +73,4 @@ See the [developer guide](strm/README.md) for a checkout build, checks, and time
 
 ## License
 
-[Apache-2.0](LICENSE), except for skills marked MIT and the [Archivo font](controller/themes/Archivo-OFL.txt) under SIL OFL 1.1. OMP, RTK and Gitleaks are downloaded separately under their own licenses.
+[Apache-2.0](LICENSE), except for skills marked [MIT](LICENSE-MIT) and the [Archivo font](controller/themes/Archivo-OFL.txt) under SIL OFL 1.1. Linux archives include runtime and dependency notices in `licenses/`. OMP, RTK and Gitleaks download separately under their own licenses.

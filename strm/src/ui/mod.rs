@@ -1,5 +1,6 @@
 mod config;
 pub(crate) mod launch;
+pub(crate) mod pulse;
 pub(crate) mod release;
 pub(crate) mod setup;
 pub(crate) mod skills;

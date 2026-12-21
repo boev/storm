@@ -4,7 +4,7 @@ use super::board_protocol as github;
 use crate::{
     core::board::{ready_event, report, Card, Lane, Policy},
     core::board_epic::{is_epic, Epic, Milestone},
-    ports::{BoardHost, GitHub, PickupAge, PickupHolder},
+    ports::{BoardHost, BoardProgress, BoardTopic, GitHub, PickupAge, PickupHolder},
 };
 
 pub(crate) struct Board<'a> {
@@ -18,6 +18,20 @@ struct Item {
     node: String,
     id: String,
     status: Option<String>,
+}
+
+struct Focus {
+    topic: BoardTopic,
+    children: std::collections::BTreeMap<u32, String>,
+}
+
+impl Focus {
+    fn includes(&self, card: &Card) -> bool {
+        if card.number == self.topic.number {
+            return card.node == self.topic.node;
+        }
+        !is_epic(card) && self.children.get(&card.number) == Some(&card.node)
+    }
 }
 
 #[derive(Default)]
@@ -147,6 +161,7 @@ pub(crate) struct Skips {
 pub(crate) enum PickupDecision {
     Paused,
     Busy,
+    Cancelled,
     Running(u32),
     Picked {
         number: u32,
@@ -189,6 +204,14 @@ impl Outcome {
             ..Self::blocked(error)
         }
     }
+}
+
+fn cancelled<T>(decide: impl FnOnce(PickupDecision)) -> io::Result<T> {
+    decide(PickupDecision::Cancelled);
+    Err(io::Error::new(
+        io::ErrorKind::Interrupted,
+        "Pickup cancelled before claim",
+    ))
 }
 
 fn pickup_status(holder: PickupHolder) -> String {
@@ -278,12 +301,40 @@ impl Board<'_> {
             }
             Err(error) => return Err(error),
         };
+        self.tick_locked(host, None, decide)
+    }
+
+    pub(crate) fn tick_locked(
+        &self,
+        host: &dyn BoardHost,
+        focus: Option<u32>,
+        decide: impl FnOnce(PickupDecision),
+    ) -> io::Result<String> {
+        if host.cancelled() {
+            return cancelled(decide);
+        }
         self.verify()?;
         let cards = self.cards()?;
         let items = self.items()?;
+        let focus = focus
+            .map(|number| self.focused_scope(&cards, number))
+            .transpose()?;
+        let topic = focus.as_ref().map(|focus| &focus.topic);
+        if host.cancelled() {
+            return cancelled(decide);
+        }
         if let Some(card) = self.running_card(&cards) {
+            let repair = focus.as_ref().is_none_or(|focus| focus.includes(card));
+            if repair {
+                self.ensure_topic(card, topic)?;
+                if host.cancelled() {
+                    return cancelled(decide);
+                }
+            }
             decide(PickupDecision::Running(card.number));
-            self.interrupted(host, card, &items)?;
+            if repair {
+                self.interrupted(host, card, &items, topic)?;
+            }
             return Ok(format!("running · #{}", card.number));
         }
         if let Some(item) = self.running_item(&items) {
@@ -292,7 +343,10 @@ impl Board<'_> {
         }
         let mut next = None;
         let mut skipped = Skips::default();
-        for card in cards.iter().filter(|card| self.has_lane(card, Lane::Ready)) {
+        for card in cards.iter().filter(|card| {
+            self.has_lane(card, Lane::Ready)
+                && focus.as_ref().is_none_or(|focus| focus.includes(card))
+        }) {
             if let Some(reason) = self.policy.skip(card, &self.context.login) {
                 skipped.skip(card.number, SkipConstraint::from_reason(&reason));
                 continue;
@@ -350,10 +404,14 @@ impl Board<'_> {
                 &event,
                 &comments,
                 epic.as_ref(),
+                topic,
                 skipped,
                 decide,
             )?;
             return Ok(format!("processed · #{number}"));
+        }
+        if host.cancelled() {
+            return cancelled(decide);
         }
         let summary = skipped.cards.first().map_or_else(
             || "idle · 0 ready".into(),
@@ -369,6 +427,68 @@ impl Board<'_> {
         Ok(summary)
     }
 
+    fn focused_scope(&self, cards: &[Card], number: u32) -> io::Result<Focus> {
+        let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidInput, message);
+        let epic = cards
+            .iter()
+            .find(|card| card.number == number)
+            .ok_or_else(|| invalid(format!("Epic #{number} was not found in this repository")))?;
+        if epic.closed {
+            return Err(invalid(format!("Epic #{number} is closed")));
+        }
+        if !is_epic(epic) {
+            return Err(invalid(format!("Issue #{number} is not labeled Epic")));
+        }
+        let children = github::sub_issues(self.remote, &self.context, epic.number)?;
+        for (child_number, child_node) in &children {
+            if let Ok(index) = cards.binary_search_by_key(child_number, |card| card.number) {
+                if cards[index].node != *child_node {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "GitHub returned a mismatched sub-issue identity",
+                    ));
+                }
+            }
+        }
+        Ok(Focus {
+            topic: BoardTopic {
+                number: epic.number,
+                node: epic.node.clone(),
+            },
+            children,
+        })
+    }
+
+    fn topic_matches(&self, card: &Card, topic: &BoardTopic) -> io::Result<bool> {
+        let parent = self.fresh(topic.number)?;
+        if parent.closed || !is_epic(&parent) || parent.node != topic.node {
+            return Ok(false);
+        }
+        if topic.number == card.number {
+            return Ok(!card.closed
+                && is_epic(card)
+                && card.node == topic.node
+                && Epic::parse(&card.body).is_ok());
+        }
+        if card.closed || is_epic(card) {
+            return Ok(false);
+        }
+        Ok(
+            github::sub_issues(self.remote, &self.context, topic.number)?.get(&card.number)
+                == Some(&card.node),
+        )
+    }
+
+    fn ensure_topic(&self, card: &Card, topic: Option<&BoardTopic>) -> io::Result<()> {
+        if topic.is_some_and(|topic| !self.topic_matches(card, topic).unwrap_or(false)) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Focused epic or direct sub-issue relationship changed; no further writes",
+            ));
+        }
+        Ok(())
+    }
+
     fn running_card<'a>(&self, cards: &'a [Card]) -> Option<&'a Card> {
         cards
             .iter()
@@ -381,7 +501,13 @@ impl Board<'_> {
             .find(|item| item.status.as_deref() == Some(self.policy.status(Lane::Running)))
     }
 
-    fn interrupted(&self, host: &dyn BoardHost, card: &Card, items: &[Item]) -> io::Result<()> {
+    fn interrupted(
+        &self,
+        host: &dyn BoardHost,
+        card: &Card,
+        items: &[Item],
+        topic: Option<&BoardTopic>,
+    ) -> io::Result<()> {
         let comments = self.comments(card)?;
         let Some((claim, milestone)) = latest_claim(&comments.messages) else {
             return Ok(());
@@ -389,7 +515,10 @@ impl Board<'_> {
         let item = Self::item(card, items)?
             .ok_or_else(|| io::Error::other("Running card is missing its Project item"))?;
         if let Some(lane) = reported_lane(&comments.messages, claim) {
-            return self.move_card(card, &item.id, lane);
+            self.ensure_topic(card, topic)?;
+            self.move_card(card, &item.id, lane)?;
+            host.progress(lane_progress(lane), card.number);
+            return Ok(());
         }
         let branch = format!("card/{}", card.number);
         let landing = comments.messages.iter().rev().find_map(|body| {
@@ -432,7 +561,15 @@ impl Board<'_> {
                     infrastructure_failure: false,
                     landed: Some(landed.into()),
                 };
-                return self.finish(host, card, &item.id, outcome, (claim, milestone), &comments);
+                return self.finish(
+                    host,
+                    card,
+                    &item.id,
+                    outcome,
+                    (claim, milestone),
+                    &comments,
+                    topic,
+                );
             }
             // Unchanged refs cannot distinguish rejection from an in-flight push.
             return Err(io::Error::other(
@@ -448,7 +585,15 @@ impl Board<'_> {
                 self.context.repo
             ));
         }
-        self.finish(host, card, &item.id, outcome, (claim, milestone), &comments)
+        self.finish(
+            host,
+            card,
+            &item.id,
+            outcome,
+            (claim, milestone),
+            &comments,
+            topic,
+        )
     }
 
     pub(crate) fn hand_start(&self, host: &dyn BoardHost, number: u32) -> io::Result<()> {
@@ -490,14 +635,24 @@ impl Board<'_> {
         event: &(String, u64),
         comments: &Comments,
         epic: Option<&Epic<'_>>,
+        topic: Option<&BoardTopic>,
         skipped: Skips,
         decide: impl FnOnce(PickupDecision),
     ) -> io::Result<()> {
+        if host.cancelled() {
+            return cancelled(decide);
+        }
         let run = event.1.to_string();
         if let Some(lane) = reported_lane(&comments.messages, &run) {
             let item = self.item_id(card, items)?;
+            self.ensure_topic(card, topic)?;
+            if host.cancelled() {
+                return cancelled(decide);
+            }
             decide(PickupDecision::Reconciled(card.number));
-            return self.move_card(card, &item, lane);
+            self.move_card(card, &item, lane)?;
+            host.progress(lane_progress(lane), card.number);
+            return Ok(());
         }
         let milestone = epic.and_then(Epic::next);
         let mut reference_error = None;
@@ -530,10 +685,21 @@ impl Board<'_> {
         } else {
             None
         };
-        let prepared =
-            reference_error.map_or_else(|| host.prepare(projected.as_ref().unwrap_or(card)), Err);
+        let prepared = reference_error.map_or_else(
+            || host.prepare(projected.as_ref().unwrap_or(card), topic),
+            Err,
+        );
+        if host.cancelled() {
+            return cancelled(decide);
+        }
         let fresh = self.fresh(card.number)?;
         let current = github::context(self.remote, &self.context.repo, &self.context.project)?;
+        if let Some(topic) = topic {
+            if !self.topic_matches(&fresh, topic)? {
+                decide(PickupDecision::BoardChanged(card.number));
+                return Ok(());
+            }
+        }
         if fresh != *card
             || current != self.context
             || self.event(card.number)?.as_ref() != Ok(event)
@@ -554,13 +720,24 @@ impl Board<'_> {
         let item = self.item_id(card, items)?;
         let milestone = milestone.map(Milestone::id);
         if let Err(error) = prepared {
+            if host.cancelled() {
+                return cancelled(decide);
+            }
             decide(PickupDecision::PreparationBlocked(card.number));
             let outcome = if milestone.is_some() {
                 Outcome::infrastructure_blocked(error)
             } else {
                 Outcome::blocked(error)
             };
-            return self.finish(host, card, &item, outcome, (&run, milestone), comments);
+            return self.finish(
+                host,
+                card,
+                &item,
+                outcome,
+                (&run, milestone),
+                comments,
+                topic,
+            );
         }
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -571,9 +748,18 @@ impl Board<'_> {
         if let Some(milestone) = milestone {
             claim_text.push_str(&format!("\n<!-- strm-milestone:{milestone} -->"));
         }
+        if let Some(topic) = topic {
+            if !self.topic_matches(card, topic)? {
+                decide(PickupDecision::BoardChanged(card.number));
+                return Ok(());
+            }
+        }
+        if host.cancelled() {
+            return cancelled(decide);
+        }
         github::comment(self.remote, &self.context, card.number, &claim_text)?;
         self.move_card(card, &item, Lane::Running)?;
-        let gate = || self.confirm_claim(card, &item, &claim);
+        let gate = || self.confirm_claim(card, &item, &claim, topic);
         gate()?;
         decide(PickupDecision::Picked {
             number: card.number,
@@ -582,6 +768,7 @@ impl Board<'_> {
         });
         let retention = || {
             let fresh = self.fresh(card.number)?;
+            self.ensure_topic(&fresh, topic)?;
             if fresh.node != card.node
                 || latest_claim(&self.comments(&fresh)?.messages).map(|(run, _)| run)
                     != Some(&claim)
@@ -594,6 +781,7 @@ impl Board<'_> {
             Ok(())
         };
         let announce = |target: &str, landed: &str, retained: &str, findings: &[String]| {
+            self.ensure_topic(card, topic)?;
             let mut notice = format!(
                 "⚡ Storm · Publishing\n<!-- strm-land:{claim} {target} {landed} {retained} -->"
             );
@@ -623,7 +811,15 @@ impl Board<'_> {
             Err(error) => Outcome::blocked(error),
         };
         let fresh = gate()?;
-        self.finish(host, &fresh, &item, outcome, (&claim, milestone), comments)
+        self.finish(
+            host,
+            &fresh,
+            &item,
+            outcome,
+            (&claim, milestone),
+            comments,
+            topic,
+        )
     }
 
     fn comments(&self, card: &Card) -> io::Result<Comments> {
@@ -655,11 +851,18 @@ impl Board<'_> {
         Ok(comments)
     }
 
-    fn confirm_claim(&self, original: &Card, id: &str, claim: &str) -> io::Result<Card> {
+    fn confirm_claim(
+        &self,
+        original: &Card,
+        id: &str,
+        claim: &str,
+        topic: Option<&BoardTopic>,
+    ) -> io::Result<Card> {
         let current = github::context(self.remote, &self.context.repo, &self.context.project)?;
         let card = self.fresh(original.number)?;
         let items = self.items()?;
         let item = Self::item(&card, &items)?;
+        self.ensure_topic(&card, topic)?;
         let valid = current == self.context
             && !card.closed
             && card.node == original.node
@@ -703,7 +906,9 @@ impl Board<'_> {
         mut outcome: Outcome,
         (run, milestone): (&str, Option<&str>),
         comments: &Comments,
+        topic: Option<&BoardTopic>,
     ) -> io::Result<()> {
+        self.ensure_topic(card, topic)?;
         let mut body_update = None;
         let (lane, strike) = if let Some(id) = milestone {
             if !is_epic(card) {
@@ -761,6 +966,7 @@ impl Board<'_> {
             }
         }
         for finding in std::mem::take(&mut outcome.followups) {
+            self.ensure_topic(card, topic)?;
             host.scan_report(&finding)?;
             match github::followup(self.remote, &self.context, card.number, &finding) {
                 Ok(number) => outcome
@@ -802,6 +1008,7 @@ impl Board<'_> {
         }
         host.scan_report(&text)?;
         if let Some(body) = body_update {
+            self.ensure_topic(card, topic)?;
             host.scan_report(&body)?;
             if self.fresh(card.number)? != *card {
                 return Err(io::Error::other(
@@ -810,8 +1017,19 @@ impl Board<'_> {
             }
             github::update_body(self.remote, &self.context, card, &body)?;
         }
+        self.ensure_topic(card, topic)?;
         github::comment(self.remote, &self.context, card.number, &text)?;
-        self.move_card(card, item, lane)
+        self.ensure_topic(card, topic)?;
+        self.move_card(card, item, lane)?;
+        let progress = if outcome.state == "blocked" || lane == Lane::Blocked {
+            BoardProgress::Blocked
+        } else if lane == Lane::Review {
+            BoardProgress::Review
+        } else {
+            BoardProgress::Landed
+        };
+        host.progress(progress, card.number);
+        Ok(())
     }
 
     fn cards(&self) -> io::Result<Vec<Card>> {
@@ -966,6 +1184,14 @@ impl Board<'_> {
             }
         }
         Ok(())
+    }
+}
+
+fn lane_progress(lane: Lane) -> BoardProgress {
+    match lane {
+        Lane::Blocked => BoardProgress::Blocked,
+        Lane::Review => BoardProgress::Review,
+        _ => BoardProgress::Landed,
     }
 }
 

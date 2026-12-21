@@ -1,6 +1,7 @@
 {
   "colors": {
     "brand": "#A78BFA",
+    "pulse": "#2F8BFF",
     "current": "#818CF8",
     "done": "#50FA7B",
     "attention": "#FBBF24",

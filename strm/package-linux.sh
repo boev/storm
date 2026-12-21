@@ -20,9 +20,14 @@ bash "$root/strm/build-version.sh" check
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/source"
-git -C "$root" archive HEAD -- controller/catalog controller/specialists controller/templates \
-  controller/themes controller/lib controller/CHANGELOG.md controller/lock.json \
+git -C "$root" archive HEAD -- LICENSE LICENSE-MIT strm/licenses \
+  controller/catalog controller/specialists controller/templates controller/policies \
+  controller/themes/{dusk.json,progress.palette.json,Archivo-OFL.txt} \
+  controller/lib controller/CHANGELOG.md controller/lock.json \
   packs/board/SKILL.md strm/Cargo.toml strm/systemd | tar -xf - -C "$work/source"
+cargo metadata --offline --locked --format-version 1 --manifest-path "$root/strm/Cargo.toml" \
+  --filter-platform "$arch-unknown-linux-musl" |
+  jq -er '.packages[] | select(.source != null) | [.name, .version, .manifest_path] | @tsv' > "$work/crates"
 root="$work/source"
 version=$(jq -er '.version | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' "$root/controller/lock.json")
 test "$(sed -n 's/^version = "\(.*\)"$/\1/p' "$root/strm/Cargo.toml")" = "$version"
@@ -38,7 +43,22 @@ test -s "$root/controller/catalog/skills/trunk-based-dev/SKILL.md"
 test -s "$root/controller/catalog/skills/strm-playbook/SKILL.md"
 mkdir -p "$work/package/bin" "$work/package/lib" "$out"
 install -m 755 "$binary" "$work/package/bin/strm"
-for name in catalog specialists templates themes; do
+install -m 644 "$root"/LICENSE{,-MIT} "$work/package/"
+notices="$work/package/licenses"
+mkdir "$notices"
+install -m 644 "$root/strm/licenses/musl-COPYRIGHT" "$notices/"
+printf '%s\n' 'Rust standard library: Copyright (c) The Rust Project Contributors. Apache-2.0 (see LICENSE).' > "$notices/Rust"
+while IFS=$'\t' read -r crate revision manifest; do
+  dir=${manifest%/*}
+  dest="$notices/$crate-$revision"
+  mkdir "$dest"
+  for notice in "$dir"/{LICENSE*,COPYRIGHT,NOTICE*}; do
+    [[ -f $notice && ! -L $notice ]] || continue
+    install -m 644 "$notice" "$dest/"
+  done
+  compgen -G "$dest/LICENSE*" >/dev/null || { echo "Missing license: $crate $revision" >&2; exit 1; }
+done < "$work/crates"
+for name in catalog specialists templates themes policies; do
   cp -r -- "$root/controller/$name" "$work/package/"
 done
 install -D -m 644 "$root/packs/board/SKILL.md" "$work/package/packs/board/SKILL.md"
@@ -52,7 +72,7 @@ jq -e --arg platform "linux-$arch-musl" '
       type == "number" and . == floor and . > 0 and . <= 536870912))
 ' "$root/controller/lock.json" > "$work/package/lock.json"
 install -m 644 "$root/controller/CHANGELOG.md" "$work/package/CHANGELOG.md"
-for path in "$root/controller/lib/"*.js "$root/controller/lib/"*.mjs "$root/controller/lib/banner.txt"; do
+for path in "$root/controller/lib/"*.js "$root/controller/lib/"*.mjs; do
   install -m 644 "$path" "$work/package/lib/"
 done
 install -m 644 "$root"/strm/systemd/*.{service,timer} "$work/package/"

@@ -28,3 +28,9 @@ These rules apply when you change STRM itself. The workspace contract that STRM 
 - Removing a command needs a migration note in the changelog and, for one release, a short message pointing to its replacement.
 - Run `./strm/check.sh` for the Rust fmt, Clippy, and acceptance gates. Check the real Linux surface in a disposable HOME; do not activate an installed release or enable pickup to exercise a change.
 - Try a development build with `STRM_INSTALL_DIR` set to a separate directory and `./install.sh --dev`, then run that `strm`.
+
+## Linux release
+
+Follow the [release guard](strm/release-guard/SKILL.md) and [runbook](strm/README.md#linux-release). Operate from a separate clean checkout with least-privilege GitHub access to `boev/storm` only. Freeze the reviewed commit, locks, workflow, installer, package script and toolchain. Never log credentials. **Stage mutates GitHub:** only with explicit stage approval run `gh workflow run release.yml --ref main -f source_sha="$sha"` after verifying the exact tip. Verify the run SHA, build, inventory, scans and checksums, then STOP. No automatic publication.
+
+Ship only after independent review and separate human approval of the exact source, run and asset digests. Any change voids approval. Use `gh release create --draft` and verify the target and draft assets before `gh release edit --draft=false --latest`. This distributes files only; review that no hosted data, writers or schema are touched before marking maintenance, snapshots and migrations inapplicable. Stop on any unknown state or failed check. Verify public downloads and a fresh install immediately after promotion, before switching launchers. Keep status `resumed` until a human confirms setup and resume, or explicitly approves a separately reviewed `closed_unattested`.

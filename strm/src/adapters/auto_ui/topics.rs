@@ -22,13 +22,21 @@ pub(crate) struct Topic {
 pub(crate) struct Run {
     pub started: Option<u64>,
     pub result: &'static str,
+    story: Option<u32>,
     pub(super) offset: u64,
 }
 
 impl Run {
     pub fn summary(&self) -> String {
         let when = self.started.map_or_else(|| "Time unknown".into(), stamp);
-        format!("{when} · {}", self.result)
+        format!("{when} · {}", self.detail())
+    }
+
+    pub fn detail(&self) -> std::borrow::Cow<'static, str> {
+        match self.story {
+            Some(n) => format!("Story #{n} · {}", self.result).into(),
+            None => self.result.into(),
+        }
     }
 }
 
@@ -117,6 +125,7 @@ fn entries(
                 run: Run {
                     started: None,
                     result: "No final event",
+                    story: None,
                     offset,
                 },
             });
@@ -127,6 +136,8 @@ fn entries(
                     .parse()
                     .ok()
                     .filter(|t| (1..=253402300799).contains(t));
+            } else if let Some(story) = event.strip_prefix("Story #") {
+                entry.run.story = story.parse::<u32>().ok().filter(|n| *n > 0);
             } else if let Some(result) = outcome(event) {
                 entry.run.result = result;
             }

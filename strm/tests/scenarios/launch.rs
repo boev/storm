@@ -642,7 +642,7 @@ finally:
     );
     assert!(text.contains("Choice [1]: 1\x08 \x082"), "{text}");
     assert!(text.contains("Choice [1]: 10"), "{text}");
-    assert!(text.contains("Enter a number from 1 to 3."), "{text}");
+    assert!(text.contains("Enter a number from 1 to 4."), "{text}");
     assert!(
         text.contains("resume=") && text.contains("/menu0.jsonl"),
         "{text}"

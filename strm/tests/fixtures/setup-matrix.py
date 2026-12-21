@@ -80,7 +80,7 @@ def wait_for_text(master, expected, deadline):
     raise AssertionError(f'Missing {missing!r} in {len(screen)} bytes of terminal output')
 
 
-def empty_chat():
+def empty_chat(expected=TURN_GUIDANCE):
     master, slave = pty.openpty()
     try:
         try:
@@ -93,7 +93,7 @@ def empty_chat():
                 # The interactive CLI submits its initial prompt after setup.
                 # A transient startup warning is neither readiness nor a reply.
                 deadline = time.monotonic() + STARTUP_TIMEOUT
-                wait_for_text(master, TURN_GUIDANCE, deadline)
+                wait_for_text(master, expected, deadline)
                 assert chat.poll() is None, 'Chat exited after displaying guidance'
             finally:
                 chat.kill()
@@ -108,6 +108,11 @@ os.chdir(project)
 # Network isolation is external. OMP --offline additionally locks every
 # subagent to the parent provider and cannot exercise a mixed-provider handoff.
 assert {name for _, name in socket.if_nameindex()} == {'lo'}
+if providers == ['--managed']:
+    # Only the loaded Storm extension renders this row, not the native menu or OMP.
+    empty_chat((b'orchestrator:', b'agents:', b'view:'))
+    sys.exit(0)
+
 with HTTPServer(('127.0.0.1', 0), Model) as server:
     server.parent = server.child = None
     threading.Thread(target=server.serve_forever, daemon=True).start()
