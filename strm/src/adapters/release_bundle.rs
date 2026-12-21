@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use super::files::{scratch_name, SystemFiles};
 use crate::core::release::{self, Candidate};
 
-const DEFAULT_ROOT: &str = "https://github.com/boev/storm";
+const DEFAULT_ROOT: &str = env!("CARGO_PKG_REPOSITORY");
 const PRODUCT_BYTES: u64 = 64 * 1024 * 1024;
 const EXPANDED_BYTES: u64 = 256 * 1024 * 1024;
 const SUMS_BYTES: u64 = 64 * 1024;
@@ -130,9 +130,7 @@ pub(super) fn default_root() -> String {
 }
 
 pub(super) fn release_label(root: &str) -> String {
-    if root == DEFAULT_ROOT {
-        "boev/storm · releases".into()
-    } else if let Some(repo) = root.strip_prefix("https://github.com/").filter(|repo| {
+    if let Some(repo) = root.strip_prefix("https://github.com/").filter(|repo| {
         repo.split_once('/')
             .is_some_and(|(owner, name)| release::component(owner) && release::component(name))
     }) {

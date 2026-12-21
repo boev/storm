@@ -17,6 +17,21 @@ const EMBEDDED_FILES: &[&str] = &[
 ];
 
 fn main() {
+    let Some(repo) = env!("CARGO_PKG_REPOSITORY").strip_prefix("https://github.com/") else {
+        panic!("package repository must be a GitHub HTTPS URL");
+    };
+    let component = |s: &str| {
+        !s.is_empty()
+            && !matches!(s, "." | "..")
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_.".contains(&b))
+    };
+    assert!(
+        repo.split_once('/')
+            .is_some_and(|(owner, name)| component(owner) && component(name)),
+        "package repository must specify a lowercase owner and repository"
+    );
+    println!("cargo:rustc-env=STRM_REPOSITORY={repo}");
     for path in ["Cargo.toml", "Cargo.lock", "build.rs", "src", "tests"] {
         println!("cargo:rerun-if-changed={path}");
     }

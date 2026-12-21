@@ -1,8 +1,9 @@
 [package]
 name = "strm"
-version = "2.0.9"
+version = "2.0.10"
 edition = "2021"
 license = "Apache-2.0"
+repository = "https://github.com/boev/storm"
 
 [dependencies]
 crossterm = { version = "0.29", default-features = false, features = ["events"] } # Terminal keys and geometry for the launch menu.

@@ -151,7 +151,7 @@ In **Humanless** mode, Storm can explore alternatives, review its work and repea
 <details>
 <summary><strong>Storm Voice</strong> · Linux x86-64 · 2.0.9 or newer</summary>
 
-**Check `strm --version` first.** The shared voice pack, Voice settings and editable F8 drafts require the 2.0.9 source build until that release is available. Earlier builds support hands-free chat only.
+**Check `strm --version` first.** The shared voice pack, Voice settings and editable F8 drafts require 2.0.9 or newer. Earlier builds support hands-free chat only.
 
 Open **Config → Voice settings**. Choose **Large v3 Turbo** or the smaller **Base** model, a transcription language and the default microphone or a PipeWire node name. Restart the chat after saving changes.
 

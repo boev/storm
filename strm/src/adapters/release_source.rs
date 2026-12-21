@@ -55,7 +55,7 @@ impl Source {
         }
         let repo = repo.to_ascii_lowercase();
         if branch == "releases" {
-            let root = if repo == "boev/storm" {
+            let root = if repo == env!("STRM_REPOSITORY") {
                 bundle::default_root()
             } else {
                 format!("https://github.com/{repo}")

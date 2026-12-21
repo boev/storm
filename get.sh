@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Install or update STRM AI from a verified Linux release archive.
-#   curl -fsSL https://raw.githubusercontent.com/boev/storm/main/get.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/boev/storm/main/get.sh | bash -s -- --system-deps
+# Usage: bash get.sh [--system-deps] [--no-setup]
 set -euo pipefail
 umask 077
 

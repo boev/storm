@@ -32,7 +32,7 @@ from pathlib import Path
 args = sys.argv[1:]
 root = Path(os.environ['HOME'])
 case = (root / 'card-case').read_text()
-project_repo = 'boev/storm' if case.startswith('worker-host-check-') else 'fixture/board'
+project_repo = (root / 'host-repo').read_text() if case.startswith('worker-host-check-') else 'fixture/board'
 owner, name = project_repo.split('/')
 repo = 'repos/' + project_repo
 if args[:2] == ['project', 'list']:
@@ -72,9 +72,9 @@ if case.startswith('interrupted') and not saved:
     labels = ['agent:running']
     saved = ['⚡ Storm · Running\n<!-- strm-claim:42-123-456 -->']
     if case == 'interrupted-second':
-        saved.insert(0, '⚡ Storm → Claude · REPORT ⛔\n<!-- storm-board-report -->\n<!-- strm-run:41 -->\n<!-- strm-strike -->')
+        saved.insert(0, '⚡ Storm → reviewer · REPORT ⛔\n<!-- storm-board-report -->\n<!-- strm-run:41 -->\n<!-- strm-strike -->')
 if case == 'worker-cargo-unavailable':
-    saved.insert(0, '⚡ Storm → Claude · REPORT ⛔\n<!-- storm-board-report -->\n<!-- strm-run:41 -->\n<!-- strm-strike -->')
+    saved.insert(0, '⚡ Storm → reviewer · REPORT ⛔\n<!-- storm-board-report -->\n<!-- strm-run:41 -->\n<!-- strm-strike -->')
 if case == 'manual':
     labels.append('manual')
 if case == 'needs-owner':
@@ -120,8 +120,8 @@ if method == 'GET':
         output({'login': 'builder'})
     elif endpoint in (repo + '/contents/.strm/team.yml', 'repos/fixture/other/contents/.strm/team.yml'):
         content = b'project: Test Board\nmembers: [builder]\n'
-        if case == 'retry-approval':
-            content = b'project: Test Board\nmembers: [builder, boev]\n'
+        if case == 'retry-approval' and not (root / 'omit-owner').exists():
+            content = b'project: Test Board\nmembers: [builder, fixture]\n'
         if (root / 'wrong-team').exists():
             content = b'project: Another Board\nmembers: [builder]\n'
         output({'type': 'file', 'encoding': 'base64', 'size': len(content), 'content': base64.b64encode(content).decode()})
@@ -764,7 +764,10 @@ fn interrupted_run_keeps_origin_branch_and_counts_distinct_strikes_once() -> io:
         }
         let report = fs::read_to_string(home.path().join("fixture-diagnostics"))?;
         assert!(report.contains("Run interrupted") && report.contains("/tree/card/42"));
-        assert_eq!(report.contains("needs boev"), second);
+        assert_eq!(
+            report.contains("repository owner approval required"),
+            second
+        );
         assert_eq!(
             fs::read_to_string(home.path().join("writes"))?,
             "report\nagent:blocked\nblocked\nremoved-running\n"
@@ -839,23 +842,27 @@ fn owner_retry_approval_restarts_strikes_without_discarding_history() -> io::Res
     fs::write(root.join("card-case"), "retry-approval")?;
     let strike = |event| {
         serde_json::json!({
-            "body": format!("⚡ Storm → Claude · REPORT ⛔\n<!-- storm-board-report -->\n<!-- strm-run:{event} -->\n<!-- strm-strike -->"),
+            "body": format!("⚡ Storm → reviewer · REPORT ⛔\n<!-- storm-board-report -->\n<!-- strm-run:{event} -->\n<!-- strm-strike -->"),
             "user": {"login": "builder"},
         })
     };
     let approve = |login, date| {
         serde_json::json!({
-            "body": "🔁 Retry approved by boev: one more attempt\n<!-- storm-board-report -->\n<!-- strm-run:43 -->",
+            "body": "Approve retry\nOne more attempt\n<!-- storm-board-report -->\n<!-- strm-run:43 -->",
             "created_at": date,
             "user": {"login": login},
         })
     };
     let history = root.join("retry-comments");
     let mut comments = vec![
-        approve("boev", "2025-12-30T00:00:00Z"),
+        approve("fixture", "2025-12-30T00:00:00Z"),
         strike(39),
         strike(40),
         approve("builder", "2025-12-31T00:00:00Z"),
+        serde_json::json!({
+            "body": "Approve retry later", "user": {"login": "fixture"},
+            "created_at": "2025-12-31T00:01:00Z",
+        }),
     ];
     fs::write(&history, serde_json::to_vec(&comments)?)?;
     let blocked = board(&home, "tick")?;
@@ -863,8 +870,14 @@ fn owner_retry_approval_restarts_strikes_without_discarding_history() -> io::Res
     assert!(String::from_utf8_lossy(&blocked.stdout).contains("two failed runs"));
     assert!(!root.join("writes").exists());
 
-    comments.push(approve("boev", "2026-01-02T00:00:00Z"));
+    comments.push(approve("FiXtUrE", "2026-01-02T00:00:00Z"));
     fs::write(&history, serde_json::to_vec(&comments)?)?;
+    fs::write(root.join("omit-owner"), "")?;
+    let untrusted = board(&home, "tick")?;
+    assert!(untrusted.status.success(), "{untrusted:?}");
+    assert!(String::from_utf8_lossy(&untrusted.stdout).contains("two failed runs"));
+    assert!(!root.join("writes").exists());
+    fs::remove_file(root.join("omit-owner"))?;
     let stale = board(&home, "tick")?;
     assert!(stale.status.success(), "{stale:?}");
     assert!(String::from_utf8_lossy(&stale.stdout).contains("fresh Ready label"));
@@ -1749,10 +1762,14 @@ board:
 "#;
         let config = root.join("config/storm/storm.yml");
         if host_check {
+            let upstream = env!("STRM_REPOSITORY");
+            fs::write(root.join("host-repo"), upstream)?;
             let mut settings = settings
-                .replace("fixture/board", "boev/storm")
+                .replace("fixture/board", upstream)
                 .replace("source_paths: [src]", "source_paths: [src, strm]");
-            settings.push_str("    - {repo: boev/storm, cwd: strm, argv: [\"./check.sh\"]}\n");
+            settings.push_str(&format!(
+                "    - {{repo: {upstream}, cwd: strm, argv: [\"./check.sh\"]}}\n"
+            ));
             fs::write(config, settings)?;
         } else {
             fs::write(config, settings)?;
@@ -2355,7 +2372,7 @@ from pathlib import Path
 args = sys.argv[1:]
 root = Path(os.environ["HOME"])
 cmd = ["/usr/bin/git"]
-project_repo = "boev/storm" if (root / "card-case").read_text().startswith("worker-host-check-") else "fixture/board"
+project_repo = (root / "host-repo").read_text() if (root / "card-case").read_text().startswith("worker-host-check-") else "fixture/board"
 url = f"https://github.com/{project_repo}.git"
 if any(op in args for op in ("clone", "fetch", "push", "ls-remote")):
     args = [str(root / "origin") if item in ("origin", url) and "clone" not in args else item for item in args]
@@ -2561,6 +2578,8 @@ elif (root / "card-case").read_text() in ("worker-finish-terminal", "worker-chec
         const edit = await shell("test $$ -eq 1 || exit 23; printf 'after\\\\n' > src/note");
         assert.equal(edit.isError, false, edit.content[0].text);
         if (process.argv[2] === 'terminal') {
+          assert.equal((await finish({state: 'question', recipient: 'project-lead', question: 'Accept?',
+            summary: 'Scope decision', checks: []})).isError, true);
           assert.equal((await finish({state: 'success', summary: 'Updated fixture note', checks: [],
             decisions: ['Review: AGREE', 'Follow-up: fixture follow-up']})).isError, false);
           assert.equal((await shell("printf 'late\\\\n' > src/note")).isError, true);

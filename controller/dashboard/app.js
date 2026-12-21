@@ -380,38 +380,36 @@ function architecturePage() {
   const system = el('div', undefined, 'arch-system');
   const systemFlow = el('div', undefined, 'arch-system-flow');
   systemFlow.append(
-    architectureCluster('People and Claude', [
-      ['Owner', 'Plans and reviews work'], ['Teammate', 'Plans and reviews work'], ['Claude · claude.ai', 'Creates cards and reviews']
+    architectureCluster('Project roles', [
+      ['Owner', 'Priorities · decisions'], ['Builder', 'Changes · checks'], ['Reviewer', 'Acceptance · feedback']
     ]),
     architectureLink('Cards · assignments · reviews'),
     architectureCluster('GitHub', [
-      ['Team board', 'Issues · labels · PRs · reports'], ['Repositories', 'Storm core · skill packs · team plans']
+      ['Team board', 'Issues · labels · reports'], ['Repositories', 'Source · branches · workflows']
     ]),
-    architectureLink('Assigned cards in · PRs and reports out', '↔'),
-    architectureCluster('Local machines', [
-      ['Owner’s PC', 'Storm CLI · setup · update · dashboard → OMP'], ['Teammate’s PC', 'Storm → OMP']
+    architectureLink('Assignments · changes · reports', '↔'),
+    architectureCluster('Local workspace', [
+      ['Storm', 'CLI · dashboard · board worker'], ['OMP', 'Agent sessions · tools']
     ])
   );
   const providerFlow = el('div', undefined, 'arch-provider-flow');
-  providerFlow.append(architectureLink('Each OMP engine connects to configured'), architectureCluster('Model providers', [
-    ['Providers', 'OpenAI · Claude · gateways']
+  providerFlow.append(architectureLink('Model requests'), architectureCluster('Model providers', [
+    ['Configured providers', 'Models · access · usage']
   ]));
   system.append(systemFlow, providerFlow);
-  page.append(architectureFigure('System overview', 'People steer work on GitHub; each local Storm runs its own OMP engine.', system));
+  page.append(architectureFigure('System overview', 'Board workflow · local execution · model access', system));
 
   const layers = el('div', undefined, 'arch-layer-grid');
   for (const [name, contains, lives, audience] of [
-    ['BASE', 'Storm core: CLI, setup, update, reconcile, contract, specialists, dashboard and themes', 'strm-ai', 'Everyone'],
-    ['PRO', 'Generic skill packs such as engineering, security and board-bridge', 'Optional packs', 'Bundled starter skills and optional packs'],
-    ['PERSONAL', 'User settings, team config, private skills and plans', '~/.config/storm · team repo', 'Only the individual or team']
+    ['Core', 'CLI · setup · updates · dashboard · themes', 'Storm installation', 'All users'],
+    ['Skills and packs', 'Built-in skills · optional extensions', 'Catalog · local installation', 'Users of each skill or pack'],
+    ['Settings', 'Models · roles · board configuration', '~/.config/storm · project repository', 'User or project team']
   ]) {
     const card = el('section', undefined, 'arch-layer');
     card.append(el('h3', name), el('p', contains), el('p', `Lives in · ${lives}`), el('p', `Who gets it · ${audience}`));
     layers.append(card);
   }
-  const layerDiagram = el('div', undefined, 'arch-diagram-stack');
-  layerDiagram.append(layers, el('p', 'BASE never depends on PRO or PERSONAL; features stay generic and PERSONAL holds configuration.', 'arch-note'));
-  page.append(architectureFigure('Layers', 'The shared product, optional generic packs and private configuration stay distinct.', layerDiagram));
+  page.append(architectureFigure('Layers', 'Components · locations · scope', layers));
 
   const reconcile = el('div', undefined, 'arch-reconcile-flow');
   reconcile.append(

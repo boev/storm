@@ -537,7 +537,9 @@ fn outcome(line: &str) -> Option<String> {
                 "apply a fresh Ready label after retry approval" => {
                     "Reapply Ready after retry approval"
                 }
-                "two failed runs; needs boev" => "Two failed runs · owner review required",
+                "two failed runs; repository owner approval required" => {
+                    "Two failed runs · repository owner approval required"
+                }
                 "Epic needs a ## Journey checklist" => {
                     "Epic needs a ## Journey checklist with an unchecked milestone"
                 }

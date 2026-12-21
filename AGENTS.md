@@ -1,10 +1,10 @@
-# STRM AI — product rules
+# Contributing to Storm
 
-These rules apply when you change STRM itself. The workspace contract that STRM gives to users is a separate file, `controller/templates/AGENTS.md`.
+These instructions apply to this repository. For the default instructions in a new workspace, see [the workspace template](controller/templates/AGENTS.md). Use synthetic accounts, paths and examples in documentation, tests and screenshots.
 
-## Less is more
+## Product conventions
 
-- **Command budget.** The user-facing CLI has about 30 commands, subcommands included. A new command or subcommand needs a user need written in the brief. Extending an existing command, or adding nothing, comes first.
+- Prefer an existing command or setting. Add a command only for a distinct user need.
 - **One home per feature.** Each feature lives in exactly one primary place:
   - CLI: frequent human actions and scripting
   - Agent tool: anything an agent does during a chat
@@ -31,6 +31,6 @@ These rules apply when you change STRM itself. The workspace contract that STRM 
 
 ## Linux release
 
-Follow the [release guard](strm/release-guard/SKILL.md) and [runbook](strm/README.md#linux-release). Operate from a separate clean checkout with least-privilege GitHub access to `boev/storm` only. Freeze the reviewed commit, locks, workflow, installer, package script and toolchain. Never log credentials. **Stage mutates GitHub:** only with explicit stage approval run `gh workflow run release.yml --ref main -f source_sha="$sha"` after verifying the exact tip. Verify the run SHA, build, inventory, scans and checksums, then STOP. No automatic publication.
+Follow the [release guard](strm/release-guard/SKILL.md) and [runbook](strm/README.md#linux-release). Use a separate clean checkout. Require the approved GitHub repository, the checkout origin and the repository in `strm/Cargo.toml` to match. Limit GitHub access to that repository. Freeze the reviewed commit, locks, workflow, installer, package script and toolchain. Never log credentials. **Stage mutates GitHub:** only with explicit stage approval run `gh workflow run release.yml --ref main -f source_sha="$sha"` after verifying the exact tip. Verify the run SHA, build, inventory, scans and checksums, then STOP. No automatic publication.
 
 Ship only after independent review and separate human approval of the exact source, run and asset digests. Any change voids approval. Use `gh release create --draft` and verify the target and draft assets before `gh release edit --draft=false --latest`. This distributes files only; review that no hosted data, writers or schema are touched before marking maintenance, snapshots and migrations inapplicable. Stop on any unknown state or failed check. Verify public downloads and a fresh install immediately after promotion, before switching launchers. Keep status `resumed` until a human confirms setup and resume, or explicitly approves a separately reviewed `closed_unattested`.

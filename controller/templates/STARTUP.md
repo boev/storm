@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Ship working code with minimal human intervention: confirm intent on larger work, then build the simplest reliable solution and verify it.
+Describe the problem, who needs it solved and how to verify the result. Adapt the priorities below to the project.
 
 ## Priorities (in order)
 

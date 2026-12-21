@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Boards** now use reviewer and owner roles for questions. After two failed runs, only the repository owner listed on the team can approve a retry. Post `Approve retry` as the entire first line of a new comment. A trusted team member must then reapply Ready. Previous approval wording no longer unlocks a retry.
+- **Workspace guidance** asks agents to follow the project’s own checks, review process and permissions.
+
 - **Storm Voice** shares one local Whisper setup for optional F8 editable drafts and F9 hands-free chat. In **Config → Voice settings**, select the model, language, microphone and phrases. Reuse compatible OpenWhispr files or confirm a verified download. F8 stays external by default.
 
 - **Humanless** can investigate alternatives and repeat checks while making progress. It still respects permissions and limits.

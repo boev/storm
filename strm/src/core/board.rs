@@ -387,7 +387,7 @@ pub(crate) fn report(state: &str, summary: &str, evidence: &[String]) -> String 
     let header = if state == "question" {
         "❓ Storm → team".to_owned()
     } else {
-        format!("⚡ Storm → Claude · REPORT {mark}")
+        format!("⚡ Storm → reviewer · REPORT {mark}")
     };
     let mut result = format!(
         "{header}\n{REPORT_MARKER}\n\n{state_title}\n\n{}",

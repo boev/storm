@@ -107,7 +107,7 @@ impl SkipConstraint {
             "latest ready-label event removed readiness" => Self::ReadyRemoved,
             "ready label was not applied by a trusted team member" => Self::UntrustedReady,
             "apply a fresh Ready label after retry approval" => Self::RetryApproval,
-            "two failed runs; needs boev" => Self::FailedRuns,
+            "two failed runs; repository owner approval required" => Self::FailedRuns,
             "Epic needs a ## Journey checklist" => Self::EpicJourney,
             "Epic Journey has no milestones" => Self::EpicNoMilestones,
             "Epic has more than one ## Journey" => Self::EpicMultipleJourneys,
@@ -134,7 +134,7 @@ impl SkipConstraint {
             Self::ReadyRemoved => "latest ready-label event removed readiness",
             Self::UntrustedReady => "ready label was not applied by a trusted team member",
             Self::RetryApproval => "apply a fresh Ready label after retry approval",
-            Self::FailedRuns => "two failed runs; needs boev",
+            Self::FailedRuns => "two failed runs; repository owner approval required",
             Self::EpicJourney => "Epic needs a ## Journey checklist",
             Self::EpicNoMilestones => "Epic Journey has no milestones",
             Self::EpicMultipleJourneys => "Epic has more than one ## Journey",
@@ -823,11 +823,18 @@ impl Board<'_> {
     }
 
     fn comments(&self, card: &Card) -> io::Result<Comments> {
-        let owner_on_team = self
+        // The repository identity and team have both been verified by the GitHub adapter.
+        let owner = self
             .context
-            .members
-            .iter()
-            .any(|member| member.eq_ignore_ascii_case("boev"));
+            .repo
+            .split_once('/')
+            .map(|(owner, _)| owner)
+            .filter(|owner| {
+                self.context
+                    .members
+                    .iter()
+                    .any(|member| member.eq_ignore_ascii_case(owner))
+            });
         let mut comments = Comments::default();
         for row in github::comments(self.remote, &self.context, card.number)? {
             let Some(login) = string(member(&row, "user").and_then(|user| member(user, "login")))
@@ -837,9 +844,9 @@ impl Board<'_> {
             let Some(body) = string(member(&row, "body")) else {
                 continue;
             };
-            if body.starts_with(RETRY_APPROVAL) {
+            if body.lines().next() == Some(RETRY_APPROVAL) {
                 let approved = string(member(&row, "created_at")).filter(|date| {
-                    !date.is_empty() && owner_on_team && login.eq_ignore_ascii_case("boev")
+                    !date.is_empty() && owner.is_some_and(|owner| login.eq_ignore_ascii_case(owner))
                 });
                 if let Some(date) = approved {
                     comments.retry = Some((date.to_owned(), comments.messages.len()));
@@ -935,7 +942,7 @@ impl Board<'_> {
                 outcome.state = "blocked".into();
                 if comments.strikes(Some(id)) >= 1 {
                     outcome.evidence.push(
-                        "Second failed run on this milestone; needs boev before another attempt"
+                        "Second failed run on this milestone; repository owner approval required before another attempt"
                             .into(),
                     );
                     (Lane::Blocked, true)
@@ -954,9 +961,10 @@ impl Board<'_> {
             };
             let strike = lane == Lane::Blocked && !outcome.infrastructure_failure;
             if strike && comments.strikes(None) >= 1 {
-                outcome
-                    .evidence
-                    .push("Second failed run; needs boev before another attempt".into());
+                outcome.evidence.push(
+                    "Second failed run; repository owner approval required before another attempt"
+                        .into(),
+                );
             }
             (lane, strike)
         };
@@ -1254,7 +1262,7 @@ fn reported_lane(comments: &[String], run: &str) -> Option<Lane> {
     )
 }
 
-const RETRY_APPROVAL: &str = "🔁 Retry approved by boev";
+const RETRY_APPROVAL: &str = "Approve retry";
 
 use crate::core::yaml::Value;
 

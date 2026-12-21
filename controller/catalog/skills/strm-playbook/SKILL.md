@@ -22,7 +22,7 @@ Add `--want 'board:OWNER/REPO' --want 'project:PROJECT TITLE' --want board-mode:
 
 One example: a person selects the next **Ready** card from **Backlog**. A builder claims it (**Running**), runs the required checks and reports evidence (**Review**). A reviewer checks the actual result and either requests a fix or closes it (**Done**). Missing decisions go to **Blocked**. Use the project's configured lane mapping and review rules, not assumed label spellings or account names.
 
-Choose who reviews, what evidence matters, the checks to run and the workflow for ordinary cards with the project owner. Use the team's board contract and repository instructions. Keep decisions on the relevant card, shared rules in the configured Agent room, and secrets out of both. If a preference conflicts with an enforced check, report the conflict rather than bypassing it.
+Agree on reviewers, acceptance evidence and checks with the project owner. Keep decisions on the card. Use a shared discussion issue only if the project has one. Keep secrets out of both. If a preference conflicts with an enforced check, report the conflict rather than bypassing it.
 
 ## Example card
 
@@ -51,4 +51,4 @@ Replace the example with one observable outcome. Keep drafts in Backlog. Identif
 1. Read the issue, discussion and any parent epic. Run `strm board lint 42` with the real issue number. Check dependencies, permissions, assignment and runnable acceptance steps separately. Lint doesn't approve work.
 2. When authorized, `strm ai 42` opens that card and moves it to Running. `strm board tick` can claim and execute the next eligible card. Don't run either just to inspect a board.
 3. For each acceptance item report what was tried and what was observed, plus checks, decisions and open risks. During a worker run, leave Git publication to the worker.
-4. On failure, identify the specific blocker and link the retained branch if available. Fix the cause and follow the project's fresh Ready and retry rules. Don't duplicate a card to evade a failed check.
+4. On failure, identify the blocker and link the retained branch if available. After two failed runs on a card or milestone, the repository owner must be on the team and post a comment with `Approve retry` as its entire first line. A trusted team member must then reapply Ready. If the owner cannot post, resolve the work manually. Do not duplicate the card to bypass a block.

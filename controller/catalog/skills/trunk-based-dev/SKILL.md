@@ -12,8 +12,8 @@ metadata:
 
 - Start `card/<number>` from `main`. Keep changes and commits small.
 - Rebase onto the latest `main`. Run the repository and card's required checks on the rebased change and follow the card's risk and review rules.
-- Land on `main` as soon as those gates pass. Delete the card branch once the change lands.
-- If a gate fails or the change can't land, keep the safe work on the pushed card branch, link it in the Blocked REPORT, and stop. A fresh Ready event is required to resume.
+- Once checks, review and publication approvals are complete, land on `main` and delete the merged card branch. Respect branch protection.
+- If a gate fails, retain safe changes on the card branch. Report the blocker and link the branch if already published. A board retry requires a fresh Ready event.
 - In a Storm board run, the worker handles Git and publication. Use the offline checkout and report the checks; this skill grants no tools or permissions.
 
 ```storm-board-workflow

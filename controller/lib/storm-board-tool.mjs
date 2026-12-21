@@ -206,6 +206,7 @@ export default function boardTool(api) {
   }
   if (!childRole) {
     const finishStates = evidenceOnly ? ['evidence', 'question', 'blocked'] : ['success', 'partial', 'question', 'blocked'];
+    const recipients = ['reviewer', 'owner'];
     tools.add('board_finish');
     api.registerTool({
       name: 'board_finish', label: 'Finish board card', loadMode: 'essential',
@@ -217,7 +218,7 @@ export default function boardTool(api) {
           checks: {type: 'array', maxItems: 40, items: {type: 'string', maxLength: 2000}},
           verify: {type: 'array', minItems: 1, maxItems: 32, items: {type: 'string', maxLength: 4096}},
           decisions: {type: 'array', items: {type: 'string', minLength: 1, maxLength: 1000}},
-          remaining: {type: 'string', maxLength: 4000}, recipient: {type: 'string', enum: ['Claude', 'boev']},
+          remaining: {type: 'string', maxLength: 4000}, recipient: {type: 'string', enum: recipients},
           question: {type: 'string', maxLength: 4000},
         }}),
       async execute(_id, report) {
@@ -225,6 +226,9 @@ export default function boardTool(api) {
         if (writeFailed()) return text('Checkout retention failed; no finish accepted.', true);
         if (delegating || shells) return text('Wait for the active checkout operation to finish.', true);
         if (!finishStates.includes(report.state)) return text('Choose an outcome allowed for this card.', true);
+        if (report.recipient !== undefined && !recipients.includes(report.recipient)) {
+          return text('Choose reviewer or owner as the question recipient.', true);
+        }
         if ((report.state === 'partial' && !report.remaining?.trim()) ||
             (report.state === 'question' && (!report.question?.trim() || !report.recipient))) {
           return text('Partial reports need remaining work; questions need a recipient and question.', true);

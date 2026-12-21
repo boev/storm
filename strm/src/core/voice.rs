@@ -416,9 +416,9 @@ mod tests {
         assert_eq!(turn.hear("Hello"), Waiting);
         assert_eq!(turn.hear("unrelated"), Waiting);
         assert_eq!(turn.hear("my Atlas not addressed end this message"), Missed);
-        let mut custom = Turn::new("Hi there", "Captain over");
+        let mut custom = Turn::new("Hi there", "Message over");
         assert_eq!(
-            custom.hear("Hi there, again Captain over"),
+            custom.hear("Hi there, again Message over"),
             Question("again".into())
         );
         let mut single = Turn::new("Atlas", "Done");
@@ -442,7 +442,7 @@ mod tests {
             "Hey Storm’s go Radio over",
             "Hey Storm-light go Radio over",
             "Hey Storm go over",
-            "Hey Storm go Captain over",
+            "Hey Storm go Message over",
             "Hey Storm go Radio overture",
             "Hey Storm go not-Radio over",
             "Hey Storm go Radio-over",

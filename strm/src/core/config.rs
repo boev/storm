@@ -4,7 +4,7 @@ use super::{
 };
 use std::{collections::BTreeSet, fmt, path::Path};
 
-const DEFAULTS: &str = "version: 1
+const DEFAULTS: &str = concat!("version: 1
 models: {}
 providers: all
 free_models: false
@@ -15,14 +15,14 @@ workspace_commands: {}
 omp: {}
 board: {}
 review: {larger_work: {count: 2, focuses: [correctness, tests]}}
-update: {source: boev/storm · releases, on_start: auto, check: every_start}
+update: {source: ", env!("STRM_REPOSITORY"), " · releases, on_start: auto, check: every_start}
 theme: dusk
 view: compact
 voice: {wake: Hey Storm, close: Radio over, model: large-v3-turbo, language: en, microphone: default, f8: external}
 setup: {}
 workspaces: {}
 packs: []
-note_folders: []";
+note_folders: []");
 const OMP_DEFAULTS: &str = include_str!("../../../controller/defaults.yml");
 const POLICY: &str = include_str!("../../../controller/policy.json");
 

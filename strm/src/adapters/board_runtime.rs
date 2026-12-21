@@ -42,7 +42,7 @@ Prior session history is context only; follow the current task and permissions, 
 Work only on the card's ordinary local coding scope. Do not access credentials or private data; do not develop offensive capabilities, malware, exploits, or evasion; do not alter security policy, production infrastructure, or CI; do not install tools, access the network, publish, commit, push, contact anyone, or mutate GitHub.\n\
 Before editing, inspect the checkout and read applicable AGENTS.md files. Make only task-related changes. Run only relevant checks already available in the checkout, and report only what you actually ran. If blocked by a missing prerequisite, report it without installing or waiting.\n\
 Review the candidate diff in this same session using the selected review skill; do not start another session or reviewer process. Record one verdict as a Decisions entry, exactly `Review: AGREE` or `Review: BLOCKER`, and each safe non-blocking finding as its own `Follow-up: <specific defect>` entry. Do not claim success without an explicit review verdict; if the card is Evidence only, review is optional.\n\
-At the end call board_finish exactly once. Use success only for completed work, partial with a concrete remaining-work note, question with a recipient and question, or blocked. Checks and verify entries are reports, not proof; do not claim a command ran unless it did.\n";
+At the end call board_finish exactly once. Use success only for completed work, partial with a concrete remaining-work note, question with a reviewer or owner recipient and a question, or blocked. Checks and verify entries are reports, not proof; do not claim a command ran unless it did.\n";
 
 pub(crate) struct Request<'a> {
     pub home: &'a Path,
@@ -1229,7 +1229,16 @@ fn parse_finish(
     let (review, review_unknown, followups) = parse_review_decisions(&decisions);
     let remaining = optional_string(&value, "remaining", 4000)?;
     let question = optional_string(&value, "question", 4000)?;
-    let recipient = optional_string(&value, "recipient", 64)?;
+    let recipient = match optional_string(&value, "recipient", 64)?.as_deref() {
+        Some("owner") => Some(question_recipient.unwrap_or("owner").to_owned()),
+        Some("reviewer") => Some("reviewer".to_owned()),
+        Some(_) => {
+            return Err(invalid(
+                "board question recipient must be reviewer or owner",
+            ))
+        }
+        None => None,
+    };
     let claimed_state = state.clone();
     let missing_review = matches!(claimed_state.as_str(), "success" | "partial")
         && !evidence_only
@@ -1254,16 +1263,13 @@ fn parse_finish(
     if claimed_state == "partial" && remaining.as_deref().is_none_or(str::is_empty) {
         return Err(invalid("partial board report omitted remaining work"));
     }
-    if claimed_state == "question" {
-        let recipient = recipient
-            .as_deref()
-            .ok_or_else(|| invalid("board question omitted recipient"))?;
-        let allowed_recipient = recipient == "Claude" || question_recipient == Some(recipient);
-        if !allowed_recipient || question.as_deref().is_none_or(str::is_empty) {
-            return Err(invalid(
-                "board question has no approved recipient or question",
-            ));
-        }
+    if claimed_state == "question"
+        && (recipient.is_none()
+            || question
+                .as_deref()
+                .is_none_or(|text| text.trim().is_empty()))
+    {
+        return Err(invalid("board question requires a recipient and question"));
     }
     Ok(Finish {
         state,
@@ -1619,6 +1625,35 @@ fn invalid(message: &'static str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn board_questions_resolve_roles_not_agent_supplied_logins() -> io::Result<()> {
+        let report = |role: &str, question: &str, configured: Option<&str>| {
+            let bytes = serde_json::json!({
+                "state": "question", "summary": "Scope decision", "checks": [],
+                "recipient": role, "question": question
+            });
+            parse_finish(bytes.to_string().as_bytes(), false, configured)
+        };
+        let configured = Some("project-lead");
+        assert_eq!(
+            report("reviewer", "Accept?", configured)?
+                .recipient
+                .as_deref(),
+            Some("reviewer")
+        );
+        assert_eq!(
+            report("owner", "Accept?", None)?.recipient.as_deref(),
+            Some("owner")
+        );
+        assert_eq!(
+            report("owner", "Accept?", configured)?.recipient.as_deref(),
+            configured
+        );
+        assert!(report("project-lead", "Accept?", configured).is_err());
+        assert!(report("owner", "   ", configured).is_err());
+        Ok(())
+    }
 
     #[test]
     fn empty_profile_mcp_list_does_not_expand_owner_bindings() {

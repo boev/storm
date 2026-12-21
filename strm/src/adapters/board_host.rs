@@ -519,7 +519,7 @@ impl<'a> Host<'a> {
         let snapshot = checkout.check_projection(&candidate)?;
         self.progress(BoardProgress::Checks, card.number);
         for check in &plan.checks {
-            let require_host_scenarios = self.repo.eq_ignore_ascii_case("boev/storm")
+            let require_host_scenarios = self.repo.eq_ignore_ascii_case(env!("STRM_REPOSITORY"))
                 && check.cwd == "strm"
                 && check.uses_check_script();
             let result = if check.uses_check_script() {
