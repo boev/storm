@@ -28,6 +28,7 @@ case "$1" in
  --cwd)
   printf 'pid=%s\ncwd=%s\nresuming=%s\ndictate=%s\nrunning_version=%s\nrunning_omp=%s\n' "$$" "$PWD" "$STORM_RESUMING" "$STORM_DICTATE" "$STORM_RUNNING_VERSION" "$STORM_RUNNING_OMP"
   printf 'voice=%s/%s\n' "$STORM_VOICE_WAKE" "$STORM_VOICE_CLOSE"
+  printf 'input=%s/%s/%s/%s/%s\n' "$STORM_VOICE_MODEL" "$STORM_VOICE_LANGUAGE" "$STORM_VOICE_MICROPHONE" "$STORM_VOICE_F8" "$STORM_VOICE_MODE"
   [ -z "$STORM_RESUME_GUARD" ] || printf '%s' "$STORM_RESUME_GUARD" | "$STRM_RESUME_VERIFY_BIN" __verify-resume || exit 6
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -139,7 +140,7 @@ fn fresh_launch_replaces_rust_and_uses_the_reconciled_overlay() -> io::Result<()
         r#"version: 1
 update: {on_start: off}
 dictate: always
-voice: {wake: Hello Atlas, close: End message}
+voice: {wake: Hello Atlas, close: End message, model: base, language: bg, microphone: alsa_input.usb-1, f8: storm}
 "#,
     )?;
     install_fixture(&home)?;
@@ -153,6 +154,8 @@ voice: {wake: Hello Atlas, close: End message}
         .current_dir(&project)
         .env("STORM_DICTATE", "always")
         .env("STORM_VOICE_CLOSE", "untrusted")
+        .env("STORM_VOICE_MODE", "draft")
+        .env("STORM_VOICE_MODEL", "untrusted")
         .args(["ai", "--new"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -167,7 +170,7 @@ voice: {wake: Hello Atlas, close: End message}
     let lines = String::from_utf8_lossy(&output.stdout);
     assert!(
         lines.contains(&format!(
-            "pid={pid}\ncwd={}\nresuming=0\ndictate=\nrunning_version={}\nrunning_omp=19.4.8\nvoice=Hello Atlas/End message\noverlay\n",
+            "pid={pid}\ncwd={}\nresuming=0\ndictate=\nrunning_version={}\nrunning_omp=19.4.8\nvoice=Hello Atlas/End message\ninput=base/bg/alsa_input.usb-1/storm/\noverlay\n",
             project.display(),
             expected_version
         )),

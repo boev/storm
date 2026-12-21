@@ -67,7 +67,7 @@ agents: none
 - A card with several milestones says which milestone the next run does, in its own `## Done when (this run: …)` section.
 - One card is one outcome. Big work becomes an epic with work-package sub-cards, and the epic's table gives their order.
 
-- Mark sensitive or irreversible work `## Risk` with `Strict` on the next line. Storm posts an execution note before pickup.
+- Identify sensitive or irreversible actions before pickup. Record required approvals separately. A risk label does not grant permission.
 
 **Before setting `agent:ready`:** card lint passes · assigned to the builder's account · it is the next card in line and nothing else is waiting.
 

@@ -13,8 +13,6 @@ use std::{
 
 const ENDPOINT: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8080);
 const MAX_PCM: usize = 30 * 16_000 * 2;
-const ENGINE: &str = "0582c69c866bd20fa8cbef015009e6b1393766fe5d4bcce5bb5ae0732326843e";
-const WEIGHTS: &str = "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69";
 
 struct Server(Child);
 
@@ -25,10 +23,10 @@ impl Drop for Server {
     }
 }
 
-fn start() -> io::Result<Server> {
+fn start(language: &str) -> io::Result<Server> {
     let mut server = Server(
         Command::new("/whisper")
-            .args(["-m", "/speech.bin", "-ng", "-t", "6", "-nt", "-l", "en"])
+            .args(["-m", "/speech.bin", "-ng", "-t", "6", "-nt", "-l", language])
             .args([
                 "--host",
                 "127.0.0.1",
@@ -51,6 +49,19 @@ fn start() -> io::Result<Server> {
 }
 
 pub(crate) fn run() -> io::Result<()> {
+    let get = |key| std::env::var(key).map_err(io::Error::other);
+    let model = get("STORM_VOICE_MODEL")?;
+    let weights = super::voice_pack::model_hash(&model)
+        .ok_or_else(|| io::Error::other("Unknown voice model"))?;
+    let language = get("STORM_VOICE_LANGUAGE")?;
+    if !crate::core::voice::valid_language(&language) {
+        return Err(io::Error::other("Unknown voice language"));
+    }
+    let draft = match get("STORM_VOICE_MODE")?.as_str() {
+        "draft" => true,
+        "chat" => false,
+        _ => return Err(io::Error::other("Unknown voice mode")),
+    };
     // Check exactly the files mounted by Bubblewrap, before launching the server.
     let interfaces = fs::read_to_string("/proc/net/dev")?;
     if !interfaces
@@ -58,29 +69,38 @@ pub(crate) fn run() -> io::Result<()> {
         .skip(2)
         .map(|line| line.split(':').next().unwrap_or_default().trim())
         .eq(["lo"])
-        || super::release_bundle::digest(Path::new("/whisper"))? != ENGINE
-        || super::release_bundle::digest(Path::new("/speech.bin"))? != WEIGHTS
+        || super::release_bundle::digest(Path::new("/whisper"))? != super::voice_pack::ENGINE_HASH
+        || super::release_bundle::digest(Path::new("/speech.bin"))? != weights
     {
         return Err(io::Error::other("Offline decoder unavailable"));
     }
-    let wake = std::env::var("STORM_VOICE_WAKE").map_err(io::Error::other)?;
-    let close = std::env::var("STORM_VOICE_CLOSE").map_err(io::Error::other)?;
-    let _speech = start()?;
+    let phrases = if draft {
+        None
+    } else {
+        let wake = get("STORM_VOICE_WAKE")?;
+        let close = get("STORM_VOICE_CLOSE")?;
+        crate::core::voice::validate(&wake, &close).map_err(io::Error::other)?;
+        Some((wake, close))
+    };
+    let _speech = start(&language)?;
     decode(
         &mut io::stdin().lock(),
         &mut io::stdout().lock(),
-        &wake,
-        &close,
+        phrases
+            .as_ref()
+            .map(|(wake, close)| (wake.as_str(), close.as_str())),
+        transcribe,
     )
 }
 
 fn decode(
     input: &mut impl Read,
     output: &mut impl Write,
-    wake: &str,
-    close: &str,
+    phrases: Option<(&str, &str)>,
+    transcribe: impl Fn(&[u8]) -> io::Result<String>,
 ) -> io::Result<()> {
-    let mut turn = Turn::new(wake, close);
+    let new_turn = || phrases.map(|(wake, close)| Turn::new(wake, close));
+    let mut turn = new_turn();
     writeln!(output, "ready")?;
     output.flush()?;
     let mut pcm = Vec::new();
@@ -92,7 +112,11 @@ fn decode(
         input.read_exact(&mut size[1..])?;
         let len = u32::from_le_bytes(size) as usize;
         if len == 0 {
-            turn = Turn::new(wake, close);
+            if phrases.is_none() {
+                writeln!(output, "empty")?;
+                return output.flush();
+            }
+            turn = new_turn();
             writeln!(output, "waiting")?;
             output.flush()?;
             continue;
@@ -104,6 +128,15 @@ fn decode(
         input.read_exact(&mut pcm)?;
         let phrase = transcribe(&pcm)?;
         let phrase = phrase.replace(char::is_control, " ");
+        let Some(turn) = turn.as_mut() else {
+            let text = phrase.trim();
+            if text.is_empty() {
+                writeln!(output, "empty")?;
+            } else {
+                writeln!(output, "draft {text}")?;
+            }
+            return output.flush();
+        };
         match turn.hear(&phrase) {
             Progress::Waiting => writeln!(output, "waiting")?,
             Progress::Missed => writeln!(output, "missed")?,
@@ -167,8 +200,36 @@ mod tests {
             vec![3, 0, 0, 0],
         ] {
             let mut out = Vec::new();
-            assert!(decode(&mut frame.as_slice(), &mut out, "Hello", "Send now").is_err());
+            assert!(decode(
+                &mut frame.as_slice(),
+                &mut out,
+                Some(("Hello", "Send now")),
+                |_| panic!("invalid PCM reached the decoder")
+            )
+            .is_err());
             assert_eq!(out, b"ready\n");
         }
+    }
+
+    #[test]
+    fn draft_keeps_command_like_words_without_wake_or_routing() {
+        let frame = [2, 0, 0, 0, 0, 0];
+        let mut out = Vec::new();
+        decode(&mut frame.as_slice(), &mut out, None, |_| {
+            Ok("Hello, send now".to_owned())
+        })
+        .unwrap();
+        assert_eq!(out, b"ready\ndraft Hello, send now\n");
+    }
+
+    #[test]
+    fn empty_draft_ends_without_emitting_a_draft() {
+        let frame = [2, 0, 0, 0, 0, 0];
+        let mut out = Vec::new();
+        decode(&mut frame.as_slice(), &mut out, None, |_| {
+            Ok(" \n\t".to_owned())
+        })
+        .unwrap();
+        assert_eq!(out, b"ready\nempty\n");
     }
 }

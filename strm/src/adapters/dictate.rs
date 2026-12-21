@@ -15,17 +15,19 @@ use rustix::{
     process::{self, Resource, Rlimit},
 };
 
-const ENGINE: &str = ".config/open-whispr/bin/whisper-vulkan/whisper-server-linux-x64-vulkan";
-const MODEL: &str = ".cache/openwhispr/whisper-models/ggml-large-v3-turbo.bin";
+const DEFAULT_MODEL: &str = "large-v3-turbo";
 const FRAME: usize = 640; // 20 ms of signed 16-bit mono at 16 kHz
 const WINDOW: Duration = Duration::from_secs(30);
 const WINDOW_FRAMES: usize = WINDOW.as_secs() as usize * 50;
 const MIN_VOICED: usize = 8;
 
+#[derive(Debug)]
 enum Failure {
     Stop,
     Timeout,
     Backlog,
+    Clipped,
+    VoicePack,
     Unavailable,
 }
 
@@ -52,12 +54,82 @@ fn launch(command: &mut Command) -> Result<(Process, ChildStdout)> {
     Ok((child, output))
 }
 
-fn decoder() -> Result<(Process, ChildStdout)> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Chat,
+    Draft,
+}
+
+impl Mode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Chat => "chat",
+            Self::Draft => "draft",
+        }
+    }
+}
+
+struct Settings {
+    model: String,
+    language: String,
+    microphone: Option<String>,
+    mode: Mode,
+}
+
+fn setting(name: &str, default: &str) -> Result<String> {
+    match env::var(name) {
+        Ok(value) => Ok(value),
+        Err(env::VarError::NotPresent) => Ok(default.to_owned()),
+        Err(env::VarError::NotUnicode(_)) => Err(Failure::Unavailable),
+    }
+}
+
+fn settings() -> Result<Settings> {
+    let model = setting("STORM_VOICE_MODEL", DEFAULT_MODEL)?;
+    if super::voice_pack::model_hash(&model).is_none() {
+        return Err(Failure::VoicePack);
+    }
+    let language = setting("STORM_VOICE_LANGUAGE", "en")?;
+    if !crate::core::voice::valid_language(&language) {
+        return Err(Failure::Unavailable);
+    }
+    let mode = match setting("STORM_VOICE_MODE", "chat")?.as_str() {
+        "chat" => Mode::Chat,
+        "draft" => Mode::Draft,
+        _ => return Err(Failure::Unavailable),
+    };
+    let microphone = setting("STORM_VOICE_MICROPHONE", "default")?;
+    let microphone = if microphone == "default" {
+        None
+    } else if crate::core::voice::valid_microphone(&microphone) {
+        Some(microphone)
+    } else {
+        return Err(Failure::Unavailable);
+    };
+    Ok(Settings {
+        model,
+        language,
+        microphone,
+        mode,
+    })
+}
+
+fn decoder(settings: &Settings) -> Result<(Process, ChildStdout)> {
     let home = env::home_dir().ok_or(Failure::Unavailable)?;
+    let (engine, weights) =
+        super::voice_pack::resolve(&home, &settings.model).map_err(|_| Failure::VoicePack)?;
+    if !engine.is_file() || !weights.is_file() {
+        return Err(Failure::VoicePack);
+    }
     let exe = env::current_exe().map_err(|_| Failure::Unavailable)?;
-    let wake = env::var("STORM_VOICE_WAKE").map_err(|_| Failure::Unavailable)?;
-    let close = env::var("STORM_VOICE_CLOSE").map_err(|_| Failure::Unavailable)?;
-    crate::core::voice::validate(&wake, &close).map_err(|_| Failure::Unavailable)?;
+    let (wake, close) = if settings.mode == Mode::Chat {
+        let wake = env::var("STORM_VOICE_WAKE").map_err(|_| Failure::Unavailable)?;
+        let close = env::var("STORM_VOICE_CLOSE").map_err(|_| Failure::Unavailable)?;
+        crate::core::voice::validate(&wake, &close).map_err(|_| Failure::Unavailable)?;
+        (Some(wake), Some(close))
+    } else {
+        (None, None)
+    };
     let mut command = Command::new("/usr/bin/bwrap");
     command
         .env_clear()
@@ -79,25 +151,45 @@ fn decoder() -> Result<(Process, ChildStdout)> {
         .args([
             "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--chdir", "/tmp",
         ])
-        .args(["--setenv", "STORM_VOICE_WAKE", &wake])
-        .args(["--setenv", "STORM_VOICE_CLOSE", &close])
+        .args([
+            "--setenv",
+            "STORM_VOICE_MODEL",
+            &settings.model,
+            "--setenv",
+            "STORM_VOICE_LANGUAGE",
+            &settings.language,
+            "--setenv",
+            "STORM_VOICE_MODE",
+            settings.mode.as_str(),
+        ]);
+    if let (Some(wake), Some(close)) = (wake, close) {
+        command.args(["--setenv", "STORM_VOICE_WAKE", &wake]).args([
+            "--setenv",
+            "STORM_VOICE_CLOSE",
+            &close,
+        ]);
+    }
+    command
         .args(["--setenv", "HOME", "/tmp", "--ro-bind"])
         .arg(exe)
         .args(["/strm", "--ro-bind"])
-        .arg(home.join(ENGINE))
+        .arg(engine)
         .args(["/whisper", "--ro-bind"])
-        .arg(home.join(MODEL))
-        .arg("/speech.bin");
-    command.args(["/strm", "--internal-dictate-decode"]);
+        .arg(weights)
+        .arg("/speech.bin")
+        .args(["/strm", "--internal-dictate-decode"]);
     launch(command.stdin(Stdio::piped()))
 }
 
-fn recorder() -> Result<(Process, ChildStdout)> {
+fn recorder(target: Option<&str>) -> Result<(Process, ChildStdout)> {
     let uid = process::geteuid().as_raw();
     let mut command = Command::new("/usr/bin/setpriv");
     command
         .args(["--pdeathsig=KILL", "--", "/usr/bin/pw-record", "--raw"])
         .args(["--rate", "16000", "--channels", "1", "--format", "s16"]);
+    if let Some(target) = target {
+        command.args(["--target", target]);
+    }
     launch(
         command
             .arg("-")
@@ -283,6 +375,44 @@ fn capture(mut stream: ChildStdout, phrases: mpsc::SyncSender<(Instant, Vec<u8>)
     }
 }
 
+fn draft_frame(phrase: &mut Phrase, frame: &[u8; FRAME]) -> Result<Option<Vec<u8>>> {
+    let complete = phrase.complete(frame);
+    if phrase.pcm.len() >= WINDOW_FRAMES * FRAME {
+        return Err(Failure::Clipped);
+    }
+    Ok(complete.then(|| std::mem::take(phrase).pcm))
+}
+
+fn capture_draft(mut stream: ChildStdout) -> Result<Vec<u8>> {
+    let mut deadline = Instant::now() + WINDOW;
+    let mut phrase = Phrase::default();
+    let mut frame = [0; FRAME];
+    let mut meter = Meter::default();
+    loop {
+        let mut filled = 0;
+        while filled < FRAME {
+            ready(&stream, PollFlags::IN, deadline)?;
+            let n = stream
+                .read(&mut frame[filled..])
+                .map_err(|_| Failure::Unavailable)?;
+            if n == 0 {
+                return Err(Failure::Unavailable);
+            }
+            filled += n;
+        }
+        let audio = draft_frame(&mut phrase, &frame)?;
+        if phrase.level > 0 {
+            deadline = Instant::now() + WINDOW;
+        }
+        if let Some(level) = meter.sample(&phrase) {
+            writeln!(io::stdout().lock(), "level {level}").map_err(|_| Failure::Stop)?;
+        }
+        if let Some(audio) = audio {
+            return Ok(audio);
+        }
+    }
+}
+
 fn emit(line: &str) -> Result<()> {
     writeln!(io::stdout().lock(), "{line}").map_err(|_| Failure::Stop)
 }
@@ -302,9 +432,30 @@ fn send(input: &mut ChildStdin, audio: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn listen(input: &mut ChildStdin, output: &mut ChildStdout) -> Result<()> {
-    let (mic, stream) = recorder()?;
+fn listen(input: &mut ChildStdin, output: &mut ChildStdout, settings: &Settings) -> Result<()> {
+    let (mic, stream) = recorder(settings.microphone.as_deref())?;
     emit("listening")?;
+    if settings.mode == Mode::Draft {
+        let audio = match capture_draft(stream) {
+            Err(Failure::Timeout) => return Ok(()),
+            result => result?,
+        };
+        drop(mic);
+        emit("transcribing")?;
+        send(input, &audio)?;
+        let line = reply(output)?;
+        return match line.as_str() {
+            "empty" => Ok(()),
+            _ if line
+                .strip_prefix("draft ")
+                .is_some_and(|text| !text.is_empty()) =>
+            {
+                emit(&line)
+            }
+            _ => Err(Failure::Unavailable),
+        };
+    }
+
     // Keep draining PipeWire during transcription; never splice speech after queue overflow.
     let (tx, rx) = mpsc::sync_channel(8);
     thread::scope(|scope| {
@@ -341,14 +492,17 @@ fn listen(input: &mut ChildStdin, output: &mut ChildStdout) -> Result<()> {
 }
 
 fn session() -> Result<()> {
-    let (mut child, mut output) = decoder()?;
+    let settings = settings()?;
+    let (mut child, mut output) = decoder(&settings)?;
     let mut input = child.0.stdin.take().ok_or(Failure::Unavailable)?;
     let flags = fcntl_getfl(&input).map_err(|_| Failure::Unavailable)?;
     fcntl_setfl(&input, flags | OFlags::NONBLOCK).map_err(|_| Failure::Unavailable)?;
-    if reply(&mut output)? != "ready" {
-        return Err(Failure::Unavailable);
+    match reply(&mut output)?.as_str() {
+        "ready" => {}
+        "voice-pack-unavailable" => return Err(Failure::VoicePack),
+        _ => return Err(Failure::Unavailable),
     }
-    listen(&mut input, &mut output)
+    listen(&mut input, &mut output, &settings)
 }
 
 pub(crate) fn run() -> u8 {
@@ -364,6 +518,16 @@ pub(crate) fn run() -> u8 {
         Err(Failure::Backlog) => {
             let _ =
                 emit("error Hey Storm stopped. Local transcription fell behind. F9 to restart.");
+            1
+        }
+        Err(Failure::Clipped) => {
+            let _ = emit("error Voice draft was clipped. Press F8 and try again.");
+            1
+        }
+        Err(Failure::VoicePack) => {
+            let _ = emit(
+                "error Offline voice pack is unavailable. Open Config → Voice to install or select a model.",
+            );
             1
         }
         Err(_) => {
@@ -465,5 +629,18 @@ mod tests {
         }
         assert!(phrase.complete(&silent));
         assert_eq!(phrase.pcm.len(), 48 * FRAME);
+    }
+
+    #[test]
+    fn draft_rejects_audio_at_the_clip_limit_without_returning_a_partial_phrase() {
+        let mut phrase = Phrase::default();
+        let loud = [4; FRAME];
+        for _ in 0..WINDOW_FRAMES - 1 {
+            assert!(draft_frame(&mut phrase, &loud).unwrap().is_none());
+        }
+        assert!(matches!(
+            draft_frame(&mut phrase, &loud),
+            Err(Failure::Clipped)
+        ));
     }
 }

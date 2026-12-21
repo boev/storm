@@ -3,37 +3,39 @@ import test from 'node:test';
 import { registerDictation } from '../lib/storm-dictate.mjs';
 
 // Model the boundary with the TUI and the microphone, not a second dictation controller.
-function session(wake = 'Hey Storm', close = 'Radio over') {
-  const events = {}, jobs = [], notices = [], messages = [];
-  let key, tool, input, rows, draft = 'Existing draft';
+function session(wake = 'Hey Storm', close = 'Radio over', voice = {}) {
+  const events = {}, jobs = [], notices = [], messages = [], shortcuts = {}, conflicts = {};
+  let tool, input, rows, draft = 'Existing draft', cursor = 8;
   const ctx = { hasUI: true, mode: 'tui', model: { name: 'Astra' }, isIdle: () => true,
     sessionManager: { getSessionId: () => 'original' }, ui: {
     notify: text => notices.push(text), setWidget: (_, widget) => {
       const component = widget?.({ requestRender: () => { rows = component.render(110); } });
       rows = component?.render(110) ?? [];
     },
-    getEditorText: () => draft, pasteToEditor: text => { draft += text; },
+    getEditorText: () => draft, pasteToEditor: text => {
+      draft = draft.slice(0, cursor) + text + draft.slice(cursor);
+      cursor += text.length;
+    },
     onTerminalInput: listener => { input = listener; return () => { input = undefined; }; },
   } };
   const status = registerDictation({
     sendUserMessage: async (text, options) => {
-      messages.push({ text, options, model: ctx.model.name });
+      messages.push({ text, options, model: ctx.model?.name });
       if (ctx.reject) throw new Error('dropped');
     },
     on: (event, handler) => { events[event] = handler; },
-    registerCommand() {}, registerShortcut: (name, binding) => {
-      assert.equal(name, 'f9');
-      key = binding.handler;
-    },
+    registerCommand() {}, registerShortcut: (name, binding) => { shortcuts[name] = binding.handler; },
+    getShortcutConflict: chord => conflicts[chord],
     registerTool: spec => { tool = spec.execute; }, typebox: { Type: { Unsafe: schema => schema } },
-  }, (send, close) => {
-    const job = { send, close, stopped: false };
+  }, (send, finish, env) => {
+    const job = { send, finish, env, stopped: false };
     jobs.push(job);
     return () => { job.stopped = true; };
-  }, undefined, { STORM_VOICE_WAKE: wake, STORM_VOICE_CLOSE: close });
+  }, undefined, { STORM_VOICE_WAKE: wake, STORM_VOICE_CLOSE: close, ...voice });
   const event = name => events[name]({}, ctx);
   event('session_start');
-  return { ctx, jobs, notices, messages, status, event, draft: () => draft, screen: () => rows.join('\n'), shortcut: () => key(ctx),
+  return { ctx, jobs, notices, messages, status, event, draft: () => draft, setDraft: (text, at = text.length) => { draft = text; cursor = at; },
+    screen: () => rows.join('\n'), shortcut: (name = 'f9') => shortcuts[name]?.(ctx), shortcuts, conflicts,
     key: data => input?.(data), tool: mode => tool('test', { mode }, undefined, undefined, ctx),
     submit: (text, source = 'interactive') => events.input({ source, text }, ctx) };
 }
@@ -76,6 +78,102 @@ test('RPC, subagents, quoted commands and stale confirmations cannot start the m
   assert.ok(s.jobs[0].stopped);
 });
 
+test('F8 ownership is opt-in and one utterance is inserted at the OMP editor caret', async () => {
+  const external = session();
+  assert.equal(external.shortcuts.f8, undefined);
+  await external.shortcut('f8');
+  assert.equal(external.jobs.length, 0);
+
+  const s = session('Hello Atlas', 'End message', {
+    STORM_VOICE_F8: 'storm', STORM_VOICE_MODEL: 'base', STORM_VOICE_LANGUAGE: 'auto',
+    STORM_VOICE_MICROPHONE: 'alsa_input.usb-01:2',
+  });
+  s.setDraft('Existing ', 9);
+  s.ctx.model = undefined;
+  await s.shortcut('f8');
+  const [job] = s.jobs;
+  assert.deepEqual(job.env, {
+    STORM_VOICE_WAKE: 'Hello Atlas', STORM_VOICE_CLOSE: 'End message',
+    STORM_VOICE_MODEL: 'base', STORM_VOICE_LANGUAGE: 'auto', STORM_VOICE_MICROPHONE: 'alsa_input.usb-01:2',
+    STORM_VOICE_MODE: 'draft',
+  });
+  assert.match(s.screen(), /Dictate.*Starting.*F8 cancel/);
+  job.send('draft please use /new');
+  assert.equal(s.draft(), 'Existing please use /new');
+  assert.deepEqual(s.messages, []);
+  assert.ok(job.stopped);
+  assert.equal(s.status(), 'off');
+  assert.equal(s.screen(), '');
+});
+
+test('F8 cancels its own capture and refuses conflicts, mode crossover and stale transcripts', async () => {
+  const conflicted = session('Hey Storm', 'Radio over', { STORM_VOICE_F8: 'storm' });
+  conflicted.conflicts.f8 = { kind: 'keybinding' };
+  await conflicted.shortcut('f8');
+  assert.equal(conflicted.jobs.length, 0);
+  assert.match(conflicted.notices.at(-1), /F8 is assigned/);
+
+  const cancelled = session('Hey Storm', 'Radio over', { STORM_VOICE_F8: 'storm' });
+  await cancelled.shortcut('f8');
+  const [cancelledJob] = cancelled.jobs;
+  await cancelled.shortcut('f8');
+  assert.ok(cancelledJob.stopped);
+  cancelledJob.send('draft too late');
+  assert.equal(cancelled.draft(), 'Existing draft');
+
+  const draft = session('Hey Storm', 'Radio over', { STORM_VOICE_F8: 'storm' });
+  await draft.shortcut('f8');
+  const [draftJob] = draft.jobs;
+  draftJob.send('listening');
+  await draft.shortcut('f9');
+  assert.equal(draft.jobs.length, 1);
+  assert.ok(draft.notices.at(-1).includes('cancel it with F8'));
+  draftJob.send('question do not send');
+  assert.ok(draftJob.stopped);
+  assert.deepEqual(draft.messages, []);
+  assert.equal(draft.draft(), 'Existing draft');
+
+  const chat = session('Hey Storm', 'Radio over', { STORM_VOICE_F8: 'storm' });
+  chat.submit('/heystorm on');
+  const [chatJob] = chat.jobs;
+  assert.equal(chatJob.env.STORM_VOICE_MODE, 'chat');
+  await chat.shortcut('f8');
+  assert.equal(chat.jobs.length, 1);
+  assert.equal(chatJob.stopped, false);
+  chatJob.send('draft do not insert');
+  assert.ok(chatJob.stopped);
+  assert.deepEqual(chat.messages, []);
+  assert.equal(chat.draft(), 'Existing draft');
+
+  const stale = session('Hey Storm', 'Radio over', { STORM_VOICE_F8: 'storm' });
+  await stale.shortcut('f8');
+  const [staleJob] = stale.jobs;
+  stale.event('session_switch');
+  staleJob.send('draft late words');
+  assert.ok(staleJob.stopped);
+  assert.equal(stale.draft(), 'Existing draft');
+});
+
+test('F9 confirmations cannot overlap, and F8 cannot start while one is pending', async () => {
+  const s = session('Hey Storm', 'Radio over', { STORM_VOICE_F8: 'storm' });
+  let accept;
+  let confirmations = 0;
+  s.ctx.ui.confirm = () => {
+    confirmations++;
+    return new Promise(resolve => { accept = resolve; });
+  };
+  const first = s.shortcut('f9');
+  await s.shortcut('f9');
+  await s.shortcut('f8');
+  assert.equal(confirmations, 1);
+  assert.equal(s.jobs.length, 0);
+  assert.match(s.notices.at(-1), /confirmation is open/);
+  accept(true);
+  await first;
+  assert.equal(s.jobs.length, 1);
+  assert.equal(s.jobs[0].env.STORM_VOICE_MODE, 'chat');
+});
+
 test('confirmation and microphone feedback use the configured phrases without starting automatically', async () => {
   const s = session('Hello Atlas', 'End message');
   s.submit('/heystorm');
@@ -97,6 +195,7 @@ test('the mic line follows real speech, decoding, handoff and stop without leaki
   const s = session();
   s.submit('/heystorm on');
   const [job] = s.jobs;
+  assert.equal(job.env.STORM_VOICE_MODE, 'chat');
   job.send('listening');
   const ready = s.screen();
   assert.match(ready, /Hey Storm.*─+.*Ready/);
@@ -172,6 +271,7 @@ test('a second phrase during prompt startup queues even before the chat reports 
   const s = session();
   s.submit('/heystorm on');
   const [job] = s.jobs;
+  assert.equal(job.env.STORM_VOICE_MODE, 'chat');
   job.send('listening');
   job.send('question first');
   assert.match(s.screen(), /messages 1/);

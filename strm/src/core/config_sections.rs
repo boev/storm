@@ -35,8 +35,27 @@ fn named(value: &str, max: usize, first: fn(u8) -> bool, rest: &[u8]) -> bool {
 pub(super) fn preferences(profile: &Mapping) -> Checked {
     let voice = section(profile, "voice")?;
     require(
-        only(voice, &["wake", "close"]),
-        "Use voice.wake or voice.close",
+        only(
+            voice,
+            &["wake", "close", "model", "language", "microphone", "f8"],
+        ),
+        "Unknown voice setting",
+    )?;
+    require(
+        choice(voice, "model", &["large-v3-turbo", "base"]),
+        "voice.model must be large-v3-turbo or base",
+    )?;
+    require(
+        text(voice.get("language")).is_some_and(super::voice::valid_language),
+        "voice.language must be auto, en, de, bg, es, fr, it or pt",
+    )?;
+    require(
+        text(voice.get("microphone")).is_some_and(super::voice::valid_microphone),
+        "Use default or a PipeWire node name for voice.microphone",
+    )?;
+    require(
+        choice(voice, "f8", &["external", "storm"]),
+        "voice.f8 must be external or storm",
     )?;
     let wake = text(voice.get("wake")).unwrap_or_default();
     let close = text(voice.get("close")).unwrap_or_default();

@@ -515,6 +515,15 @@ const nativeTopics = [
 let nativeShowAll = false;
 let nativeSettingNodes = [];
 let savedCommand = '';
+let voicePanelOpen = false;
+let voiceStatus = null;
+let voiceStatusError = '';
+let voiceOperation = false;
+let voiceInstallPending = false;
+let voiceRun = 0;
+let voiceStatusPanel = null;
+let voiceRefreshButton = null;
+let voiceInstallButton = null;
 function configCommand(key, value, scope) {
   const literal = /^[a-zA-Z0-9_./:+-]+$/.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
   return `strm config set ${scope === 'workspace' ? '--workspace ' : ''}${key} -- ${literal}`;
@@ -532,7 +541,9 @@ const pickupLabel = 'Automatic Board Pickup';
 const configLabels = {
   [pickupKey]: pickupLabel, 'setup.ask_folder': 'Ask for folder on New session',
   'setup.mode': 'New session mode', 'setup.desktop_icon': 'Desktop icon',
-  'voice.wake': 'Wake phrase', 'voice.close': 'Send phrase', view: 'Chat activity',
+  'voice.wake': 'Wake phrase', 'voice.close': 'Send phrase', 'voice.model': 'Local voice model',
+  'voice.language': 'Transcription language', 'voice.microphone': 'Microphone',
+  'voice.f8': 'F8 dictation', view: 'Chat activity',
   'update.on_start': 'Startup updates', 'update.check': 'Check for updates',
   'board.repo': 'Repository', 'board.project': 'Project', 'board.max_cost': 'Run limit (USD)',
   'board.safety_ceiling_hours': 'Time limit (hours)', 'omp.task.maxConcurrency': 'Concurrent agents'
@@ -540,6 +551,10 @@ const configLabels = {
 const settingOptions = {
   providers: ['all', 'both', 'claude', 'openai', 'custom'], view: ['compact', 'detailed'],
   'setup.mode': ['normal', 'humanless'], 'update.on_start': ['auto', 'ask', 'off'],
+  'voice.model': [['large-v3-turbo', 'Large v3 Turbo (recommended)'], ['base', 'Base (smaller download)']],
+  'voice.language': [['en', 'English'], ['auto', 'Auto-detect'], ['de', 'German'], ['bg', 'Bulgarian'],
+    ['es', 'Spanish'], ['fr', 'French'], ['it', 'Italian'], ['pt', 'Portuguese']],
+  'voice.f8': [['external', 'External app (default)'], ['storm', 'Storm offline draft']],
   'update.check': [['every_start', 'Every start'], ['daily', 'Daily']],
   'omp.providers.cacheWarming': ['off', 'streaming', 'idle']
 };
@@ -585,6 +600,9 @@ function settingRow(row) {
       await request('/api/config', change);
       savedCommand = configCommand(key, change.value, change.scope);
       await refresh();
+      if (key === 'voice.model' && voicePanelOpen) {
+        void checkVoiceStatus(voiceSettingValue(currentState, key));
+      }
       const saved = nativeSettingNodes.find(item => item.key === key)?.node;
       const focus = saved && !saved.hidden ? saved.querySelector('.setting-controls button') : content.querySelector('.native-config-tools button');
       focus?.focus({preventScroll: true});
@@ -675,6 +693,19 @@ function nativeConfig(state) {
   const page = section('Config');
   const rows = Array.isArray(state.configuration?.settings) ? state.configuration.settings : [];
   const toolbar = el('div', undefined, 'actions native-config-tools');
+  if (voicePanelOpen) {
+    const back = button('Back to Config settings', () => {
+      voicePanelOpen = false;
+      voiceStatusPanel = null;
+      voiceRefreshButton = null;
+      voiceInstallButton = null;
+      if (!voiceInstallPending) voiceRun++;
+      renderPage();
+    });
+    toolbar.append(back);
+    page.append(toolbar, renderVoiceSettings(state));
+    return page;
+  }
   const toggle = button(nativeShowAll ? 'Show changed only' : 'Show all', () => {
     nativeShowAll = !nativeShowAll;
     toggle.textContent = nativeShowAll ? 'Show changed only' : 'Show all';
@@ -682,7 +713,13 @@ function nativeConfig(state) {
     filterNativeSettings();
   });
   toggle.setAttribute('aria-pressed', String(nativeShowAll));
-  toolbar.append(toggle, el('span', `${rows.filter(row => row.changed).length} changed`, 'muted'));
+  const voice = button('Voice settings', () => {
+    voicePanelOpen = true;
+    renderPage();
+    content.querySelector('.voice-panel .setting-name')?.focus();
+    checkVoiceStatus(voiceSettingValue(currentState, 'voice.model'));
+  });
+  toolbar.append(toggle, voice, el('span', `${rows.filter(row => row.changed).length} changed`, 'muted'));
   page.append(toolbar);
   if (savedCommand) {
     const receipt = el('div', undefined, 'actions config-receipt');
@@ -731,6 +768,155 @@ function filterNativeSettings() {
     empty.hidden = visible > 0;
     empty.textContent = query ? 'No matching settings' : nativeShowAll ? 'No settings' : 'No changes';
   }
+}
+function voiceSettingValue(state, key) {
+  const row = (state?.configuration?.settings || []).find(item => item.key === key);
+  return typeof row?.value === 'string' ? row.value : '';
+}
+function voiceSize(bytes) {
+  const labels = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  let amount = bytes;
+  let unit = 0;
+  while (amount >= 1024 && unit < labels.length - 1) {
+    amount /= 1024;
+    unit++;
+  }
+  const exact = String(bytes);
+  const readable = unit === 0 ? `${exact} B` : `${amount.toFixed(2)} ${labels[unit]}`;
+  return `${exact} bytes (${readable})`;
+}
+function acceptVoiceStatus(response, model) {
+  if (typeof response?.error === 'string' && response.error) {
+    voiceStatus = null;
+    voiceStatusError = response.error;
+    return false;
+  }
+  if (response?.model !== model) {
+    voiceStatus = null;
+    voiceStatusError = `Voice status did not match the saved model (${model}). Check again.`;
+    return false;
+  }
+  voiceStatus = response;
+  voiceStatusError = '';
+  updateVoiceStatusPanel();
+  return response.busy === true;
+}
+function updateVoiceStatusPanel() {
+  if (!voiceStatusPanel) return;
+  voiceStatusPanel.replaceChildren();
+  voiceStatusPanel.setAttribute('aria-live', 'polite');
+  if (voiceOperation) {
+    voiceStatusPanel.append(statusBadge('Voice pack', voiceInstallPending ? 'Installing' : 'Checking files', 'status-neutral'));
+  } else if (voiceStatusError) {
+    voiceStatusPanel.append(statusBadge('Voice pack', 'Check needed', 'status-fail'), el('p', voiceStatusError));
+  } else if (!voiceStatus) {
+    voiceStatusPanel.append(statusBadge('Voice pack', 'Not checked', 'status-neutral'));
+  } else if (voiceStatus.busy === true) {
+    voiceStatusPanel.append(statusBadge('Voice pack', 'Checking files', 'status-neutral'));
+  } else {
+    const ready = voiceStatus.ready === true;
+    voiceStatusPanel.append(statusBadge('Voice pack', ready ? 'Ready' : 'Not installed',
+      ready ? 'status-pass' : 'status-neutral'));
+    const source = ({openwhispr: 'OpenWhispr', storm: 'Storm', mixed: 'Storm + OpenWhispr'})[voiceStatus.source] || 'None';
+    voiceStatusPanel.append(el('p', `Source: ${source}`));
+    if (Number.isSafeInteger(voiceStatus.installed_bytes) && voiceStatus.installed_bytes >= 0) {
+      voiceStatusPanel.append(el('p', `Verified files: ${voiceSize(voiceStatus.installed_bytes)}`));
+    }
+    if (voiceStatus.error) voiceStatusPanel.append(el('p', voiceStatus.error, 'native-inline-error'));
+    if (!ready && voiceStatus.supported === false) {
+      voiceStatusPanel.append(el('p', 'Verified voice packs are not supported on this platform.', 'muted'));
+    } else if (!ready && voiceStatus.supported === true && Number.isSafeInteger(voiceStatus.download_bytes)
+      && voiceStatus.download_bytes > 0) {
+      voiceStatusPanel.append(el('p', `Download size: ${voiceSize(voiceStatus.download_bytes)}`));
+    }
+  }
+  if (voiceRefreshButton) voiceRefreshButton.disabled = voiceOperation;
+  if (voiceInstallButton) {
+    const savedModel = voiceSettingValue(currentState, 'voice.model');
+    const canInstall = !voiceOperation && voiceStatus?.model === savedModel
+      && voiceStatus.ready === false && voiceStatus.supported === true
+      && Number.isSafeInteger(voiceStatus.download_bytes) && voiceStatus.download_bytes > 0
+      && !voiceStatus.error;
+    voiceInstallButton.hidden = !canInstall;
+    voiceInstallButton.disabled = voiceOperation;
+    if (canInstall) voiceInstallButton.textContent = `Install verified voice pack · ${voiceSize(voiceStatus.download_bytes)}`;
+  }
+}
+async function installVoicePack(model) {
+  const currentModel = voiceSettingValue(currentState, 'voice.model');
+  const selected = voiceStatus;
+  if (voiceOperation || voiceInstallPending || !model || model !== currentModel
+    || selected?.model !== model || selected.ready !== false || selected.supported !== true
+    || !Number.isSafeInteger(selected.download_bytes) || selected.download_bytes <= 0 || selected.error) return;
+  const bytes = String(selected.download_bytes);
+  if (!globalThis.confirm(`Install the verified ${model} voice pack? Download size: ${voiceSize(selected.download_bytes)}.`)) return;
+  if (voiceSettingValue(currentState, 'voice.model') !== model) {
+    voiceStatusError = 'The saved voice model changed. Check status again before installing.';
+    updateVoiceStatusPanel();
+    return;
+  }
+  await checkVoiceStatus(model, bytes);
+}
+async function checkVoiceStatus(model, bytes) {
+  if (!model || voiceInstallPending) return;
+  const run = ++voiceRun;
+  voiceOperation = true;
+  voiceInstallPending = Boolean(bytes);
+  voiceStatus = null;
+  voiceStatusError = '';
+  updateVoiceStatusPanel();
+  try {
+    let response = bytes ? await request('/api/voice-install', {model, bytes}) : await request('/api/voice-status', {});
+    // Each of the two downloads is limited to 15 minutes. Never repeat an install request.
+    const deadline = Date.now() + (bytes ? 32 * 60 : 90) * 1000;
+    while (run === voiceRun && acceptVoiceStatus(response, model)) {
+      if (Date.now() >= deadline) throw new Error('Voice check timed out. Check the pack again.');
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      if (run !== voiceRun) return;
+      response = await request('/api/voice-status', {});
+    }
+  } catch (failure) {
+    if (run === voiceRun) {
+      voiceStatus = null;
+      voiceStatusError = failure.message;
+    }
+  } finally {
+    if (run === voiceRun) {
+      voiceOperation = false;
+      voiceInstallPending = false;
+      updateVoiceStatusPanel();
+    }
+  }
+}
+function renderVoiceSettings(state) {
+  const panel = el('section', undefined, 'voice-panel');
+  const heading = el('div', undefined, 'voice-heading');
+  heading.append(el('h2', 'Voice'), el('span', 'User · Next chat', 'badge'));
+  panel.append(heading);
+  if (state.configuration?.error) {
+    panel.append(el('p', state.configuration.error, 'native-inline-error'));
+    return panel;
+  }
+  nativeSettingNodes = [];
+  const settings = el('div', undefined, 'voice-settings');
+  for (const row of state.configuration.settings) {
+    if (row.key.startsWith('voice.')) settings.append(settingRow(row));
+  }
+  panel.append(settings);
+  const pack = el('section', undefined, 'voice-pack');
+  pack.append(el('h3', 'Offline voice pack'));
+  voiceStatusPanel = el('div', undefined, 'voice-pack-status');
+  voiceStatusPanel.setAttribute('role', 'status');
+  pack.append(voiceStatusPanel);
+  const actions = el('div', undefined, 'actions voice-pack-actions');
+  voiceRefreshButton = button('Check voice pack', () => checkVoiceStatus(voiceSettingValue(currentState, 'voice.model')));
+  voiceInstallButton = button('Install verified voice pack', () => installVoicePack(voiceSettingValue(currentState, 'voice.model')));
+  voiceInstallButton.hidden = true;
+  actions.append(voiceRefreshButton, voiceInstallButton);
+  pack.append(actions);
+  panel.append(pack);
+  updateVoiceStatusPanel();
+  return panel;
 }
 function nativeDiagram(topic) {
   const width = 365, height = topic[3].length * 76 + 8;
@@ -1987,6 +2173,13 @@ function routeFromHash() {
     currentPage = pageEntries[0][0];
     if (location.hash) history.replaceState(null, '', `#${currentPage}`);
   } else currentPage = normalized;
+  if (currentPage !== 'config') {
+    voicePanelOpen = false;
+    voiceStatusPanel = null;
+    voiceRefreshButton = null;
+    voiceInstallButton = null;
+    if (!voiceInstallPending) voiceRun++;
+  }
   renderPage();
 }
 

@@ -37,3 +37,4 @@ mod setup_catalog;
 mod skill_source;
 pub(crate) mod skills;
 pub(crate) mod usage;
+pub(crate) mod voice_pack;

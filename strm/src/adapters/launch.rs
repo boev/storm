@@ -236,14 +236,7 @@ impl Tools {
             .env("OMP_SKIP_SETUP", "1")
             .env("STORM_THEME", &synced.theme_overlay)
             .env_remove("STORM_DICTATE")
-            .env(
-                "STORM_VOICE_WAKE",
-                setting(settings, &["voice", "wake"]).unwrap_or_default(),
-            )
-            .env(
-                "STORM_VOICE_CLOSE",
-                setting(settings, &["voice", "close"]).unwrap_or_default(),
-            )
+            .env_remove("STORM_VOICE_MODE")
             .env(
                 "STORM_RUNNING_VERSION",
                 crate::core::version::current_version(),
@@ -257,6 +250,19 @@ impl Tools {
                 "STORM_DEFAULT_MODE",
                 setting(settings, &["setup", "mode"]).unwrap_or("normal"),
             );
+        for (variable, key) in [
+            ("STORM_VOICE_WAKE", "wake"),
+            ("STORM_VOICE_CLOSE", "close"),
+            ("STORM_VOICE_MODEL", "model"),
+            ("STORM_VOICE_LANGUAGE", "language"),
+            ("STORM_VOICE_MICROPHONE", "microphone"),
+            ("STORM_VOICE_F8", "f8"),
+        ] {
+            command.env(
+                variable,
+                setting(settings, &["voice", key]).unwrap_or_default(),
+            );
+        }
         for name in [
             "PI_CONFIG_FILES",
             "PI_SMOL_MODEL",

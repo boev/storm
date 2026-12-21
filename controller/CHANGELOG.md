@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Storm Voice** shares one local Whisper setup for optional F8 editable drafts and F9 hands-free chat. In **Config → Voice settings**, select the model, language, microphone and phrases. Reuse compatible OpenWhispr files or confirm a verified download. F8 stays external by default.
+
 - **Humanless** can investigate alternatives and repeat checks while making progress. It still respects permissions and limits.
 - **Skills** now include two guides: `strm-setup` for everyday use and configuration, and `strm-playbook` for boards. The `trunk-based-dev` workflow remains available for landing cards. Update cards that name retired helper skills before running them.
 

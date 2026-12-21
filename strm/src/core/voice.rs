@@ -140,6 +140,24 @@ fn close<'a>(mut text: &'a str, phrase: &str) -> Option<&'a str> {
     Some(text)
 }
 
+pub(crate) fn valid_language(language: &str) -> bool {
+    matches!(
+        language,
+        "en" | "auto" | "de" | "bg" | "es" | "fr" | "it" | "pt"
+    )
+}
+
+pub(crate) fn valid_microphone(target: &str) -> bool {
+    target.len() <= 128
+        && target
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && target
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+}
+
 pub(crate) fn validate(wake: &str, close: &str) -> Result<(), &'static str> {
     for phrase in [wake, close] {
         if phrase.chars().count() > 64

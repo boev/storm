@@ -822,7 +822,8 @@ export function registerStorm(pi, { exec = execFile, now = Date.now, release = R
       const installed = (await configCall(ctx, ['--version'])).trim();
       if (running !== installed) components.push(['Installed', installed, null, 'Exit → strm ai → Resume previous sessions']);
       const { effective: settings } = await jsonTool(ctx, ['config']);
-      if (dictation) components.push(['Hey Storm', dictation(), null, 'F8 Dictate · F9 Hey Storm']);
+      if (dictation) components.push(['Voice', dictation(), null,
+        process.env.STORM_VOICE_F8 === 'storm' ? 'F8 Dictate · F9 Hey Storm' : 'F9 Hey Storm']);
       const info = {
         update: 'Storm status',
         components,

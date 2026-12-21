@@ -33,7 +33,9 @@ Use Normal for work that needs the person's input. Humanless lets the agent expl
 
 ## Voice
 
-F8 belongs to the person's dictation app. F9 toggles hands-free chat after confirmation. `/heystorm` shows status and the current phrases; `/heystorm off` stops listening. Only start the microphone on request. Whisper transcribes locally; a completed message goes to the active chat model, which may be remote. Change `voice.wake` and `voice.close` in Config or via a reviewed user plan, then restart the chat.
+On Linux x86-64, use **Config → Voice settings** for the shared offline Whisper model, language, microphone, F8 behavior and F9 phrases. Check readiness first. Reuse verified OpenWhispr files; let the person confirm the displayed size before downloading missing files. Restart the chat after changing settings. Never change global shortcuts or start a microphone without a request.
+
+F8 stays external by default. With **Storm offline draft** selected, F8 inserts one utterance into the editor without sending. Press it again to cancel. F9 toggles hands-free chat after confirmation. `/heystorm` shows status and the active phrases; `/heystorm off` stops listening. Hands-free chat sends completed speech as text to the active chat model, which may be remote.
 
 ## Add a skill
 

@@ -18,7 +18,7 @@ review: {larger_work: {count: 2, focuses: [correctness, tests]}}
 update: {source: boev/storm · releases, on_start: auto, check: every_start}
 theme: dusk
 view: compact
-voice: {wake: Hey Storm, close: Radio over}
+voice: {wake: Hey Storm, close: Radio over, model: large-v3-turbo, language: en, microphone: default, f8: external}
 setup: {}
 workspaces: {}
 packs: []
@@ -970,6 +970,12 @@ mod tests {
             "voice: {close: 'over!'}",
             "voice: {close: false}",
             "voice: {enable: true}",
+            "voice: {model: /tmp/model.bin}",
+            "voice: {language: '--help'}",
+            "voice: {microphone: '--target=other'}",
+            "voice: {microphone: 'device name'}",
+            "voice: {f8: always}",
+            "workspaces: {'/tmp/workspace': {voice: {f8: storm}}}",
             "workspaces: {'/tmp/workspace': {voice: {wake: Hello}}}",
         ] {
             assert!(effective(input.as_bytes(), home, root).is_err(), "{input}");

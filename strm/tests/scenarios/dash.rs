@@ -379,11 +379,35 @@ fn loopback_config_matches_cli_and_keeps_wiki_private() -> Result<(), Box<dyn st
         status(&change("voice.close", "End%20message", "user", csrf)?),
         200
     );
+    let install = format!("{page}api/voice-install");
+    let body = format!("model=base&bytes=147951465&csrf={csrf}");
+    assert_eq!(status(&form(&install, &local, origin, &body)?), 401);
+    assert_eq!(
+        status(&form(
+            &install,
+            &auth,
+            origin,
+            "model=base&bytes=1&csrf=wrong"
+        )?),
+        403
+    );
+    assert!(form(&install, &auth, origin, &body)?.contains("Check the selected voice model"));
+    for (key, value) in [
+        ("voice.f8", "storm"),
+        ("voice.model", "base"),
+        ("voice.language", "auto"),
+        ("voice.microphone", "alsa_input.usb-1"),
+    ] {
+        assert_eq!(status(&change(key, value, "workspace", csrf)?), 400);
+        assert_eq!(status(&change(key, value, "user", csrf)?), 200);
+    }
+    assert!(form(&install, &auth, origin, &body)?.contains("Check the selected voice model"));
     let voice = run_cli(&binary, &home, &["config", "--json"]);
     assert!(voice.status.success());
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&voice.stdout)?["effective"]["voice"],
-        serde_json::json!({"wake": "Hey Storm", "close": "End message"})
+        serde_json::json!({"wake": "Hey Storm", "close": "End message", "f8":"storm",
+            "model":"base", "language":"auto", "microphone":"alsa_input.usb-1"})
     );
     let providers = row("providers").ok_or_else(|| io::Error::other("missing provider setting"))?;
     assert_eq!(providers.get("value"), Some(&Value::String("both".into())));

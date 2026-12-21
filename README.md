@@ -85,7 +85,7 @@ If `strm` is missing in a new terminal, add the `export` line to your shell prof
 <details>
 <summary><strong>Downloads, versions and existing installs</strong></summary>
 
-The installer checks the archive against [SHA256SUMS](https://github.com/boev/storm/releases/latest/download/SHA256SUMS) and downloads pinned versions of OMP, RTK and Gitleaks. Allow about **330 MB** for OMP alone. To select a [published version](https://github.com/boev/storm/releases), replace `| bash` with `| STRM_VERSION=2.0.5 bash`, for example.
+The installer checks the archive against [SHA256SUMS](https://github.com/boev/storm/releases/latest/download/SHA256SUMS) and downloads pinned versions of OMP, RTK and Gitleaks. Allow about **330 MB** for OMP alone. To pin a [published version](https://github.com/boev/storm/releases), set `STRM_VERSION` to its number without the leading `v` on the `bash` side of the pipe.
 
 The installer won't overwrite an unrelated `~/.local/bin/strm`. Back up and move aside a standalone binary before installing. For an existing managed release, use `strm update` instead. If verification fails, the current release stays active.
 
@@ -107,7 +107,7 @@ Choose **New session**. Use `/login` to connect your provider and `/model` to se
 
 ## Dashboard
 
-Run `strm dash`. On the current source build, open `http://localhost:7876/` and paste the one-time code from the terminal. On v2.0.5, open the full sign-in link printed by the command.
+Run `strm dash`. Open `http://localhost:7876/` and paste the one-time code from the terminal.
 
 Open **Config** to review changes. Choose **Show all** to browse defaults.
 
@@ -149,9 +149,15 @@ In **Humanless** mode, Storm can explore alternatives, review its work and repea
 </details>
 
 <details>
-<summary><strong>Hey Storm</strong> · Hands-free chat on Linux x86-64</summary>
+<summary><strong>Storm Voice</strong> · Linux x86-64 · 2.0.9 or newer</summary>
 
-**F8 · Dictate** stays with your existing dictation app for editable drafts. Storm does not bind F8.
+**Check `strm --version` first.** The shared voice pack, Voice settings and editable F8 drafts require the 2.0.9 source build until that release is available. Earlier builds support hands-free chat only.
+
+Open **Config → Voice settings**. Choose **Large v3 Turbo** or the smaller **Base** model, a transcription language and the default microphone or a PipeWire node name. Restart the chat after saving changes.
+
+Storm checks for compatible OpenWhispr files first. If anything is missing, review the download size and confirm **Install verified voice pack**. Storm downloads only missing components: the [whisper.cpp engine](https://github.com/OpenWhispr/whisper.cpp/releases/tag/0.0.8) and [multilingual Whisper weights](https://huggingface.co/ggerganov/whisper.cpp). Storm checks file sizes and SHA-256 digests before use. A fresh download is about 172 MB for Base or 1.65 GB for Large v3 Turbo.
+
+**F8 · Dictate** stays with your existing app by default. To dictate in Storm, release any global F8 binding yourself and select **Storm offline draft**. Press F8 in the chat, wait for **Listening**, speak once and pause. Storm inserts an editable draft at the cursor. Press F8 again to cancel before insertion. Only you submit the draft.
 
 **F9 · Hey Storm** toggles hands-free chat. Confirm to start, or type `/heystorm on` in the target chat. Wait for **listening**, then say **“Hey Storm, what is two plus two? Radio over.”** Pause and say **“Hey Storm, add one. Radio over.”** No restart between messages. F9 or `/heystorm off` stops the background mic. Ctrl+C, Ctrl+Z, switching sessions and closing the chat also stop it. New chats start off.
 
@@ -165,7 +171,7 @@ The mic line above the editor is steady when ready and moves with speech. **Tran
 
 Pauses and “over” alone do not send. Say “cancel” separately to discard an open message. After a pause of at least 0.8 seconds, a fresh “Hey Storm” replaces any unfinished message. Pause at least once every 30 seconds. Thirty seconds of silence discards an unfinished message but leaves the mic on. `/heystorm` shows status and the message count. An assistant request to start requires confirmation.
 
-Linux x86-64, Bubblewrap, `setpriv`, PipeWire `pw-record` and the matching local OpenWhispr whisper.cpp Linux Vulkan 0.0.8 binary and large-v3-turbo model are required. Storm’s Rust launcher handles the audio. No automatic download, cloud transcription or clipboard access. Only text you submit goes to the chat model.
+Both modes require Linux x86-64, Bubblewrap, `setpriv` and PipeWire `pw-record`. Installation also uses `curl`. F8 and F9 share one local voice pack and cannot listen at the same time.
 
 </details>
 
