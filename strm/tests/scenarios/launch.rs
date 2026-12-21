@@ -714,8 +714,9 @@ fn setup_provider_matrix() -> io::Result<()> {
 if [ "$1" = --cwd ]; then
     if [ -z "$MATRIX_SESSION" ]; then set -- "$@" --no-session; fi
     if [ -n "$PI_OFFLINE" ]; then set -- "$@" --offline; fi
-    if [ -n "$MATRIX_KEY" ]; then set -- "$@" --print; fi
-    set -- "$@" -- "${MATRIX_PROMPT:-matrix-start}"
+    if [ -n "$MATRIX_KEY" ]; then
+        set -- "$@" --print -- "${MATRIX_PROMPT:-matrix-start}"
+    fi
 fi
 exec "$STRM_PINNED_OMP" "$@"
 "#,

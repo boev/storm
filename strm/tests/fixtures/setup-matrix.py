@@ -16,6 +16,7 @@ from pathlib import Path
 
 STARTUP_TIMEOUT = 30
 ANSI_CSI = re.compile(rb'\x1b\[[0-?]*[ -/]*[@-~]')
+CHAT_READY = (b'orchestrator:', b'agents:', b'view:')
 # OMP repaints these three paragraphs independently with cursor motion.
 TURN_GUIDANCE = (b'Error: No model selected.', b'Use /login,', b'Then use /model to select a model.')
 
@@ -59,7 +60,7 @@ def run(*args):
     return subprocess.check_output([sys.argv[1], *args], timeout=STARTUP_TIMEOUT, text=True)
 
 
-def wait_for_text(master, expected, deadline):
+def wait_for_text(master, expected, deadline, phase):
     screen = bytearray()
     text = b''
     while (remaining := deadline - time.monotonic()) > 0 and select.select([master], [], [], remaining)[0]:
@@ -77,10 +78,10 @@ def wait_for_text(master, expected, deadline):
         if all(part in text for part in expected):
             return
     missing = [part for part in expected if part not in text]
-    raise AssertionError(f'Missing {missing!r} in {len(screen)} bytes of terminal output')
+    raise AssertionError(f'{phase}: missing {missing!r} in {len(screen)} bytes of terminal output')
 
 
-def empty_chat(expected=TURN_GUIDANCE):
+def empty_chat(*, submit):
     master, slave = pty.openpty()
     try:
         try:
@@ -90,11 +91,17 @@ def empty_chat(expected=TURN_GUIDANCE):
             os.close(slave)
         with chat:
             try:
-                # The interactive CLI submits its initial prompt after setup.
-                # A transient startup warning is neither readiness nor a reply.
                 deadline = time.monotonic() + STARTUP_TIMEOUT
-                wait_for_text(master, expected, deadline)
-                assert chat.poll() is None, 'Chat exited after displaying guidance'
+                wait_for_text(master, CHAT_READY, deadline, 'Storm startup')
+                if submit:
+                    # Wait for the editor to render the input before pressing Enter.
+                    # Only output from this turn can satisfy the guidance check.
+                    prompt = b'matrix-start'
+                    os.write(master, prompt)
+                    wait_for_text(master, (prompt,), deadline, 'Editor input')
+                    os.write(master, b'\r')
+                    wait_for_text(master, TURN_GUIDANCE, deadline, 'No-provider reply')
+                assert chat.poll() is None, 'Chat exited during the interactive check'
             finally:
                 chat.kill()
     finally:
@@ -110,7 +117,7 @@ os.chdir(project)
 assert {name for _, name in socket.if_nameindex()} == {'lo'}
 if providers == ['--managed']:
     # Only the loaded Storm extension renders this row, not the native menu or OMP.
-    empty_chat((b'orchestrator:', b'agents:', b'view:'))
+    empty_chat(submit=False)
     sys.exit(0)
 
 with HTTPServer(('127.0.0.1', 0), Model) as server:
@@ -157,5 +164,5 @@ with HTTPServer(('127.0.0.1', 0), Model) as server:
             assert server.resumed == server.parent
             print('Older profile → delegation → same-model resume:', server.resumed)
     else:
-        empty_chat()
+        empty_chat(submit=True)
     print('Setup → doctor → chat:', providers or 'no provider', server.parent, server.child)
