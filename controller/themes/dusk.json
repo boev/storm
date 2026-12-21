@@ -1,0 +1,23 @@
+{
+  "colors": {
+    "brand": "#A78BFA",
+    "current": "#818CF8",
+    "done": "#50FA7B",
+    "attention": "#FBBF24",
+    "error": "#FB7185",
+    "secondary": "#94A3B8",
+    "dim": "#64748B",
+    "text": "#E2E8F0",
+    "paper": "#101016",
+    "back": "#19191F"
+  },
+  "gradient": ["#C4B5FD", "brand", "#8B5CF6", "current", "#63B3ED", "done"],
+  "symbols": {
+    "brand": "◆",
+    "done": "✓",
+    "current": "●",
+    "attention": "⚠",
+    "future": "○",
+    "error": "✗"
+  }
+}

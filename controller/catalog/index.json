@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "skills": [
+    {
+      "name": "strm-playbook",
+      "description": "Set up a Storm board, write and check cards, choose a workflow, run a card and review its result.",
+      "category": "storm",
+      "tags": ["boards", "workflow", "planning"],
+      "version": "2.0.0",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "strm-setup",
+      "description": "Start or resume Storm, inspect or change settings, choose models, troubleshoot setup and manage skills.",
+      "category": "storm",
+      "tags": ["basics", "configuration", "skills"],
+      "version": "2.0.0",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "trunk-based-dev",
+      "description": "Land small, checked board changes on main using a short-lived card branch.",
+      "category": "engineering",
+      "tags": ["git", "workflow"],
+      "version": "1.0.0",
+      "license": "Apache-2.0"
+    }
+  ]
+}

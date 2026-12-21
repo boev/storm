@@ -1,0 +1,9 @@
+[Unit]
+Description=STRM board pickup
+Requires=strm-tmux.service
+After=strm-tmux.service
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=%h/.local/bin/strm board tick

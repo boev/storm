@@ -1,0 +1,20 @@
+{
+  "manifest": {
+    "schema_version": 1,
+    "project": "synthetic-app",
+    "account": "synthetic-account",
+    "region": "synthetic-region",
+    "backend": {"type": "local", "identity": "synthetic-state", "workspace": "default"},
+    "source_paths": ["app"],
+    "terraform_dir": "infra",
+    "adapter": "ops/project-adapter.sh",
+    "allowed_resources": [{"address": "example_service.app", "type": "example_service", "actions": [["update"]], "attributes": {"image": "$IMAGE"}}]
+  },
+  "image": "registry.invalid/synthetic/app@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+  "terraform": {"terraform_version": "1.13.5", "platform": "linux_amd64", "provider_selections": {"example.invalid/test/example": "1.0.0"}, "terraform_outdated": false},
+  "plan": {
+    "format_version": "1.2", "errored": false, "applyable": true, "complete": true,
+    "resource_changes": [{"address": "example_service.app", "mode": "managed", "type": "example_service", "change": {"actions": ["update"], "before": {"image": "registry.invalid/synthetic/app@sha256:2222222222222222222222222222222222222222222222222222222222222222", "replicas": 0}, "after": {"image": "registry.invalid/synthetic/app@sha256:1111111111111111111111111111111111111111111111111111111111111111", "replicas": 0}, "after_unknown": {}}}],
+    "output_changes": {}, "resource_drift": [], "deferred_changes": []
+  }
+}

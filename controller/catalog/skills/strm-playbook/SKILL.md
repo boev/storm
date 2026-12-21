@@ -1,0 +1,54 @@
+---
+name: strm-playbook
+description: Set up a Storm board, write and check cards, choose a workflow, run a card and review its result.
+license: Apache-2.0
+metadata:
+  category: storm
+  tags: boards, workflow, planning
+  version: "2.0.0"
+---
+
+# Using a Storm board
+
+A board is optional. For a single local task, start `strm ai` without connecting GitHub.
+
+## Connect only when requested
+
+Use the [reviewed setup flow](../strm-setup/SKILL.md). Confirm the private `owner/repo`, exact GitHub Project title and whether to join or create it. Check `.strm/team.yml` on the default branch for that project and the signed-in member. Never create or overwrite the team file as a side effect.
+
+Add `--want 'board:OWNER/REPO' --want 'project:PROJECT TITLE' --want board-mode:join` to the setup plan. Use `board-mode:create` only for a new project the owner requested. Label adoption is a separate choice. Review the proposed GitHub writes and get approval before applying. Verify with `strm board verify` and `strm board status`. Leave pickup paused. If creation was interrupted, check GitHub before retrying.
+
+## A workflow to adapt
+
+One example: a person selects the next **Ready** card from **Backlog**. A builder claims it (**Running**), runs the required checks and reports evidence (**Review**). A reviewer checks the actual result and either requests a fix or closes it (**Done**). Missing decisions go to **Blocked**. Use the project's configured lane mapping and review rules, not assumed label spellings or account names.
+
+Choose who reviews, what evidence matters, the checks to run and the workflow for ordinary cards with the project owner. Use the team's board contract and repository instructions. Keep decisions on the relevant card, shared rules in the configured Agent room, and secrets out of both. If a preference conflicts with an enforced check, report the conflict rather than bypassing it.
+
+## Example card
+
+```markdown
+## Goal
+Let readers find the right guide from a search result.
+
+## What
+Show the guide title and section beside each match. Keep the ranking unchanged.
+
+## Done when
+- [ ] A search matching two guides shows the correct title and section for both.
+- [ ] A query with no matches shows the empty state and no stale rows.
+
+## Skills
+trunk-based-dev
+
+## Not now
+Changes to saved documents or search ranking.
+```
+
+Replace the example with one observable outcome. Keep drafts in Backlog. Identify sensitive or irreversible actions and get the required approvals separately. Choose skills by exact installed name; no paths or URLs. Storm adds the board and autonomous execution instructions. The example uses `trunk-based-dev` to land on `main`; for ordinary cards select a different eligible workflow instead if the project uses one. Use only one landing workflow. For an epic, list unchecked milestones under `## Journey`; the worker uses the trunk workflow and takes the first unfinished milestone.
+
+## From draft to review
+
+1. Read the issue, discussion and any parent epic. Run `strm board lint 42` with the real issue number. Check dependencies, permissions, assignment and runnable acceptance steps separately. Lint doesn't approve work.
+2. When authorized, `strm ai 42` opens that card and moves it to Running. `strm board tick` can claim and execute the next eligible card. Don't run either just to inspect a board.
+3. For each acceptance item report what was tried and what was observed, plus checks, decisions and open risks. During a worker run, leave Git publication to the worker.
+4. On failure, identify the specific blocker and link the retained branch if available. Fix the cause and follow the project's fresh Ready and retry rules. Don't duplicate a card to evade a failed check.

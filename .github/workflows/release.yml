@@ -1,0 +1,94 @@
+name: Native Linux candidate
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      RUST_VERSION: '1.100.0'
+      TARGET: ${{ matrix.arch }}-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Build and verify static binary
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target "$TARGET"
+          cargo +"$RUST_VERSION" rustc --manifest-path strm/Cargo.toml --locked --release --target "$TARGET" --bin strm -- -C linker=rust-lld -C strip=symbols
+          binary="strm/target/$TARGET/release/strm"
+          "$binary" --version
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) bash strm/package-linux.sh '${{ matrix.arch }}' "$binary" dist
+      - name: Rehearse the archive and test its STRM and OMP binaries
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends bubblewrap
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+          cargo fetch --locked --manifest-path strm/Cargo.toml
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          archive=$(realpath dist/*.tar.gz)
+          (cd dist && sha256sum --strict -c *.sha256)
+          tar -xzf "$archive" -C "$work" bin/strm lock.json
+          version=$(jq -er .version "$work/lock.json")
+          omp=$(jq -er .tools.omp.version "$work/lock.json")
+          mkdir -p "$work/home/.config/storm"
+          printf 'version: 1\nupdate: {on_start: off}\n' > "$work/home/.config/storm/storm.yml"
+          env -i HOME="$work/home" PATH=/usr/bin:/bin "$work/bin/strm" __install-archive \
+            "$version" "$(cut -d' ' -f1 dist/*.sha256)" "$archive" --yes --no-setup
+          store="$work/home/.local/share/storm-next"
+          cmp "$work/bin/strm" "$store/current/bin/strm"
+          cmp "$work/lock.json" "$store/current/lock.json"
+          mkdir "$work/project"
+          sudo unshare --net -- bash -ec '
+            ip link set lo up
+            cd "$2/project"
+            exec runuser -u "$1" -- env -i HOME="$2/home" PATH="$2/home/.local/bin:/usr/bin:/bin" \
+              bash -ec "strm setup --yes; strm doctor --json >/dev/null; strm ai --new --dry-run >/dev/null"
+          ' -- "$(id -un)" "$work"
+          sudo unshare --net -- bash -ec '
+            ip link set lo up
+            exec runuser -u "$1" -- env HOME="$2" PATH="$3" STRM_BIN="$4/bin/strm" \
+              bash strm/tests/check-pinned.sh "$5"
+          ' -- "$(id -un)" "$HOME" "$PATH" "$work" "$store/tools/omp/$omp/omp"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+  assemble:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: linux-*
+          merge-multiple: true
+          path: dist
+      - name: Verify the two archives
+        working-directory: dist
+        run: |
+          cat -- *.tar.gz.sha256 > SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 2
+          sha256sum --strict -c SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: linux-candidate
+          path: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          if-no-files-found: error

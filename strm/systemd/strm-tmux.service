@@ -1,0 +1,13 @@
+[Unit]
+Description=STRM board tmux host
+
+[Service]
+Type=exec
+RuntimeDirectory=strm-tmux
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=tmux -D -f /dev/null -S %t/strm-tmux/tmux.sock
+ExecStartPost=:/bin/sh -c 'until tmux -N -S "$1" show-options -sv exit-empty >/dev/null 2>&1; do sleep .05; done' sh %t/strm-tmux/tmux.sock
+TimeoutStartSec=5
+Restart=on-failure
+RestartSec=1

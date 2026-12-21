@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Release guard project manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project", "account", "region", "backend", "source_paths", "terraform_dir", "adapter", "allowed_resources"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "project": {"$ref": "#/$defs/identity"},
+    "account": {"$ref": "#/$defs/identity"},
+    "region": {"$ref": "#/$defs/identity"},
+    "backend": {
+      "type": "object", "additionalProperties": false,
+      "required": ["type", "identity", "workspace"],
+      "properties": {
+        "type": {"$ref": "#/$defs/identity"},
+        "identity": {"$ref": "#/$defs/identity"},
+        "workspace": {"$ref": "#/$defs/identity"}
+      }
+    },
+    "source_paths": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/path"}},
+    "terraform_dir": {"$ref": "#/$defs/path"},
+    "adapter": {"$ref": "#/$defs/path"},
+    "allowed_resources": {
+      "type": "array", "minItems": 1,
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["address", "type", "actions", "attributes"],
+        "properties": {
+          "address": {"$ref": "#/$defs/identity"},
+          "type": {"$ref": "#/$defs/identity"},
+          "actions": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"enum": [["create"], ["update"]]}},
+          "attributes": {"type": "object", "minProperties": 1, "additionalProperties": true}
+        }
+      }
+    }
+  },
+  "$defs": {
+    "identity": {"type": "string", "minLength": 1, "pattern": "^[^\\r\\n\\t<>]+$", "not": {"pattern": "REPLACE_ME"}},
+    "path": {"type": "string", "pattern": "^[A-Za-z0-9_][A-Za-z0-9_./-]*$", "not": {"pattern": "REPLACE_ME|(^|/)\\.\\.?(/|$)|//|/$"}}
+  },
+  "$comment": "manifest-guard.jq enforces these structural rules plus unique addresses, denied resource families and at least one $IMAGE binding. attributes lists exact permitted after-values, not merely mutable names. No credentials belong here."
+}

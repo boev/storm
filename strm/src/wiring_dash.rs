@@ -1,0 +1,75 @@
+use std::{ffi::OsString, io};
+
+use crate::{
+    adapters::{dash as http, files::SystemFiles, profile},
+    core::launch_config,
+    usecases::{config::Location, dash, ResultView},
+};
+
+pub(crate) fn execute(args: &[OsString]) -> ResultView {
+    const USAGE: &str = "Usage: strm dash [--port PORT]\n";
+    let (port, status) = match args {
+        [] => (Some(0), 0),
+        [flag] if flag == "--help" || flag == "-h" => (None, 0),
+        [flag, port] if flag == "--port" => (port.to_str().and_then(|s| s.parse().ok()), 2),
+        _ => (None, 2),
+    };
+    let Some(port) = port else {
+        return ResultView::Report {
+            status,
+            output: USAGE.into(),
+        };
+    };
+    match serve(port) {
+        Ok(()) => ResultView::Report {
+            status: 0,
+            output: String::new(),
+        },
+        Err(error) => ResultView::Launch {
+            status: 1,
+            output: format!("Dashboard: {error}\n"),
+        },
+    }
+}
+
+fn serve(port: u16) -> io::Result<()> {
+    let profile = profile::locate()?;
+    let location = || Location {
+        path: &profile.profile,
+        home: &profile.home,
+        root: &profile.root,
+    };
+    let css =
+        launch_config::dashboard_css().map_err(|error| io::Error::other(error.to_string()))?;
+    http::serve(
+        port,
+        &css,
+        || dash::state(&SystemFiles, &location()),
+        |path, card| {
+            match path {
+                "/api/sessions" => crate::adapters::sessions::dashboard::snapshot(&profile.home),
+                "/api/automation" => crate::adapters::sessions::dashboard::automation(&profile),
+                "/api/auto-history" => crate::adapters::sessions::dashboard::history(&profile.home),
+                "/api/skills" => crate::adapters::skills::inventory(&profile)
+                    .unwrap_or_else(|_| serde_json::json!({"error":"Skill inventory unavailable"})),
+                "/api/agents" => crate::adapters::board_host::agent_settings(&profile, card)
+                    .unwrap_or_else(|_| serde_json::json!({"error":"Agent settings unavailable"})),
+                "/api/usage" => crate::adapters::usage::snapshot(&profile.home)
+                    .unwrap_or_else(|_| serde_json::json!({"error": "Provider usage unavailable"})),
+                "/api/update-check" => match crate::wiring::check_update() {
+                    Ok(status) => serde_json::json!({"status": status}),
+                    Err(_) => serde_json::json!({"error": "Update check unavailable"}),
+                },
+                _ => unreachable!(),
+            }
+            .to_string()
+        },
+        |key, value, workspace| {
+            dash::set(&SystemFiles, location(), key, value, workspace)?;
+            if key == "models" {
+                crate::wiring_setup::refresh_models(&profile)?;
+            }
+            Ok(())
+        },
+    )
+}

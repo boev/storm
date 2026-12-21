@@ -1,0 +1,27 @@
+[package]
+name = "strm"
+version = "2.0.4"
+edition = "2021"
+
+[dependencies]
+crossterm = { version = "0.29", default-features = false, features = ["events"] } # Terminal keys and geometry for the launch menu.
+rustix = { version = "1.1.4", features = ["event", "fs", "net", "param", "process", "termios", "time"] } # Anchored files, cancellable pipes, private sockets, shared locks and protected key entry.
+sha2 = "0.10.9" # Same content-addressed overlay names as Python.
+flate2 = "1.1.10" # Bounded ZIP deflate decoding for skill intake.
+crc32fast = "1.5.2" # ZIP payload integrity.
+unicode-normalization = "0.1.26" # NFC checks for portable skill paths.
+httparse = "1.10.1" # Bounded dashboard HTTP request parsing.
+serde = { version = "1.0", features = ["derive"] } # Typed pickup history; never deserialize free-form log text.
+serde_json = "1.0" # Strict framing for the pinned OMP RPC protocol.
+signal-hook = "0.3.18" # Keep the launcher alive for notes publication after Ctrl-C.
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+todo = "deny"
+dbg_macro = "deny"
+too_many_lines = "allow"
+too_many_arguments = "allow"

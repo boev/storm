@@ -1,0 +1,30 @@
+# Release defaults are overlaid by storm.yml and locked policy at launch.
+task:
+  enableEffort: true
+  maxEffort: xhigh
+  maxConcurrency: 3
+  agentIdleTtlMs: 2700000
+  disabledAgents: [sonic, scout, security-reviewer]
+  agentAdvisor: {advisor: off, coder: off, reviewer: off, reviewer-b: off, researcher: off}
+  agentModelOverrides: null
+display:
+  toolActivity: detailed
+  pinnedAgents: full
+  subagentLivePreview: true
+statusLine:
+  compactThinkingLevel: false
+async:
+  enabled: true
+ask:
+  enabled: true
+startup:
+  quiet: true
+# Optional OMP features. Override under omp: in storm.yml.
+recap: {enabled: false}
+browser: {enabled: false}
+magicKeywords: {enabled: false}
+archive: {enabled: false}
+autolearn: {enabled: false}
+speech: {enabled: false}
+providers: {cacheWarming: "off"}
+retry: {modelFallback: false, fallbackChains: null}

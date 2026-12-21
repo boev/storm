@@ -1,0 +1,9 @@
+name: board
+version: 1.2.0
+requires:
+  tools: []
+adds:
+  skills:
+    - .
+  rules: []
+  guardrails: []

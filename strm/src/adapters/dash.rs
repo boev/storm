@@ -1,0 +1,653 @@
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
+use std::time::{Duration, Instant};
+
+use crate::core::{config_format::flow, yaml::Value};
+
+const AUTH_HTML: &[u8] = include_bytes!("../../../controller/dashboard/auth.html");
+const AUTH_JS: &[u8] = include_bytes!("../../../controller/dashboard/auth.js");
+const INDEX_HTML: &[u8] = include_bytes!("../../../controller/dashboard/index.html");
+const APP_JS: &[u8] = include_bytes!("../../../controller/dashboard/app.js");
+const APP_CSS: &[u8] = include_bytes!("../../../controller/dashboard/app.css");
+const THEME_CSS: &[u8] = include_bytes!("../../../controller/themes/dashboard.css");
+const ARCHIVO: &[u8] = include_bytes!("../../../controller/themes/archivo-latin.woff2");
+const MARK: &[u8] = include_bytes!("../../../controller/themes/mark.svg");
+const MAX_HEADERS: usize = 16 * 1024;
+const MAX_FORM: usize = 8 * 1024 * 1024;
+const MAX_AUTH_FORM: usize = 256;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+pub(crate) fn serve(
+    port: u16,
+    css: &[u8],
+    state: impl Fn() -> String,
+    query: impl Fn(&str, Option<u32>) -> String,
+    set: impl Fn(&str, &str, bool) -> Result<(), String>,
+) -> io::Result<()> {
+    let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))?;
+    let port = listener.local_addr()?.port();
+    let scope = format!("/private/{}", random_token()?);
+    let mut login_token = random_token()?;
+    let csrf = random_token()?;
+    let session = random_token()?;
+    let cookie_name = format!("storm_session_{port}");
+    let origin = format!("http://127.0.0.1:{port}");
+    let login_url = format!("{origin}/auth#{login_token}");
+    {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{login_url}")?;
+        stdout.flush()?;
+    }
+    let mut styles = Vec::with_capacity(css.len() + THEME_CSS.len() + APP_CSS.len());
+    styles.extend_from_slice(css);
+    styles.extend_from_slice(THEME_CSS);
+    styles.extend_from_slice(APP_CSS);
+
+    for incoming in listener.incoming() {
+        match incoming {
+            Ok(mut stream) => {
+                let _ = stream.set_read_timeout(Some(REQUEST_TIMEOUT));
+                let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
+                let _ = handle(
+                    &mut stream,
+                    port,
+                    &scope,
+                    &origin,
+                    &cookie_name,
+                    &session,
+                    &mut login_token,
+                    &csrf,
+                    &styles,
+                    &state,
+                    &query,
+                    &set,
+                );
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+fn random_token() -> io::Result<String> {
+    let mut bytes = [0u8; 32];
+    File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        output.push(char::from(HEX[usize::from(byte >> 4)]));
+        output.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    Ok(output)
+}
+
+struct Request {
+    method: String,
+    target: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+fn read_request(stream: &mut TcpStream) -> io::Result<Request> {
+    let deadline = Instant::now() + REQUEST_TIMEOUT;
+    let mut bytes = Vec::with_capacity(1024);
+    let header_end = loop {
+        if let Some(position) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+            break position + 4;
+        }
+        if bytes.len() >= MAX_HEADERS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "request headers too large",
+            ));
+        }
+        set_deadline_timeout(stream, deadline)?;
+        let mut chunk = [0u8; 1024];
+        let count = stream.read(&mut chunk)?;
+        if count == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "incomplete request headers",
+            ));
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+        if bytes.len() > MAX_HEADERS + MAX_FORM {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "request too large",
+            ));
+        }
+    };
+    if header_end > MAX_HEADERS {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "request headers too large",
+        ));
+    }
+
+    let mut parsed_headers = [httparse::EMPTY_HEADER; 64];
+    let mut parsed = httparse::Request::new(&mut parsed_headers);
+    match parsed.parse(&bytes[..header_end]) {
+        Ok(httparse::Status::Complete(consumed)) if consumed == header_end => {}
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "incomplete request",
+            ));
+        }
+        Err(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid request",
+            ))
+        }
+    }
+    let method = parsed
+        .method
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing method"))?
+        .to_owned();
+    let target = parsed
+        .path
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "missing target"))?
+        .to_owned();
+    if parsed.version != Some(1) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "HTTP/1.1 required",
+        ));
+    }
+    let mut headers = Vec::with_capacity(parsed.headers.len());
+    for header in parsed.headers.iter() {
+        let name = std::str::from_utf8(header.name.as_bytes())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid header name"))?;
+        let value = std::str::from_utf8(header.value)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid header value"))?;
+        if headers
+            .iter()
+            .any(|(existing, _): &(String, String)| existing.eq_ignore_ascii_case(name))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "duplicate header",
+            ));
+        }
+        headers.push((name.to_owned(), value.trim().to_owned()));
+    }
+    let content_length = header(&headers, "content-length");
+    if header(&headers, "transfer-encoding").is_some() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "transfer encoding not accepted",
+        ));
+    }
+    let body_length = match content_length {
+        Some(value) if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) => {
+            value
+                .parse::<usize>()
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid content length"))?
+        }
+        Some(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid content length",
+            ))
+        }
+        None => 0,
+    };
+    let body_limit = match (
+        method.as_str(),
+        target
+            .split_once('?')
+            .map_or(target.as_str(), |(path, _)| path),
+    ) {
+        ("POST", "/auth") => MAX_AUTH_FORM,
+        ("POST", _) => MAX_FORM,
+        _ => 0,
+    };
+    if body_length > body_limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "request body too large or not allowed",
+        ));
+    }
+    if method == "POST" && content_length.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "content length required",
+        ));
+    }
+    let mut body = bytes[header_end..].to_vec();
+    if body.len() > body_length {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "extra request bytes",
+        ));
+    }
+    while body.len() < body_length {
+        set_deadline_timeout(stream, deadline)?;
+        let remaining = body_length - body.len();
+        let mut chunk = [0u8; 1024];
+        let chunk_size = remaining.min(chunk.len());
+        let count = stream.read(&mut chunk[..chunk_size])?;
+        if count == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "incomplete request body",
+            ));
+        }
+        body.extend_from_slice(&chunk[..count]);
+    }
+    Ok(Request {
+        method,
+        target,
+        headers,
+        body,
+    })
+}
+
+fn set_deadline_timeout(stream: &TcpStream, deadline: Instant) -> io::Result<()> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(io::Error::new(io::ErrorKind::TimedOut, "request timed out"));
+    }
+    stream.set_read_timeout(Some(remaining))
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn handle(
+    stream: &mut TcpStream,
+    port: u16,
+    scope: &str,
+    origin: &str,
+    cookie_name: &str,
+    session: &str,
+    login_token: &mut String,
+    csrf: &str,
+    css: &[u8],
+    state: &impl Fn() -> String,
+    query: &impl Fn(&str, Option<u32>) -> String,
+    set: &impl Fn(&str, &str, bool) -> Result<(), String>,
+) -> io::Result<()> {
+    let request = match read_request(stream) {
+        Ok(request) => request,
+        Err(_) => {
+            return response(
+                stream,
+                400,
+                "application/json",
+                br#"{"error":"invalid request"}"#,
+                None,
+            )
+        }
+    };
+    let expected_host = format!("127.0.0.1:{port}");
+    if header(&request.headers, "host") != Some(expected_host.as_str()) {
+        return response(
+            stream,
+            403,
+            "application/json",
+            br#"{"error":"loopback Host required"}"#,
+            None,
+        );
+    }
+    let target = request.target.as_str();
+    if !target.starts_with('/') || target.starts_with("//") || target.contains('#') {
+        return response(
+            stream,
+            400,
+            "application/json",
+            br#"{"error":"invalid target"}"#,
+            None,
+        );
+    }
+    let path = target.split_once('?').map_or(target, |(path, _)| path);
+    let is_post = request.method == "POST";
+    if request.method != "GET" && !is_post {
+        return response(
+            stream,
+            405,
+            "application/json",
+            br#"{"error":"method not allowed"}"#,
+            None,
+        );
+    }
+    if is_post && header(&request.headers, "origin") != Some(origin) {
+        return response(
+            stream,
+            403,
+            "application/json",
+            br#"{"error":"same loopback Origin required"}"#,
+            None,
+        );
+    }
+    if is_post
+        && header(&request.headers, "content-type") != Some("application/x-www-form-urlencoded")
+    {
+        return response(
+            stream,
+            400,
+            "application/json",
+            br#"{"error":"bounded form body required"}"#,
+            None,
+        );
+    }
+
+    if is_post && path == "/auth" {
+        let fields = match form(&request.body) {
+            Ok(fields) => fields,
+            Err(()) => {
+                return response(
+                    stream,
+                    400,
+                    "application/json",
+                    br#"{"error":"invalid form body"}"#,
+                    None,
+                )
+            }
+        };
+        let submitted = fields
+            .iter()
+            .find(|(key, _)| key == "token")
+            .map(|(_, value)| value.as_str())
+            .unwrap_or("");
+        let valid =
+            fields.len() == 1 && !login_token.is_empty() && constant_eq(submitted, login_token);
+        if !valid {
+            return response(
+                stream,
+                401,
+                "application/json",
+                br#"{"error":"invalid or already used dashboard token"}"#,
+                None,
+            );
+        }
+        login_token.clear();
+        return response(
+            stream,
+            204,
+            "text/plain",
+            b"",
+            Some((scope, cookie_name, session)),
+        );
+    }
+
+    let is_public = path == "/auth" || path == "/auth.js";
+    if !is_public
+        && !(path
+            .strip_prefix(scope)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+            && authorized(&request.headers, cookie_name, session))
+    {
+        return response(
+            stream,
+            401,
+            "application/json",
+            br#"{"error":"dashboard authentication required"}"#,
+            None,
+        );
+    }
+    if is_public {
+        if is_post {
+            return response(
+                stream,
+                404,
+                "application/json",
+                br#"{"error":"not found"}"#,
+                None,
+            );
+        }
+        return if path == "/auth" {
+            response(stream, 200, "text/html; charset=utf-8", AUTH_HTML, None)
+        } else {
+            response(stream, 200, "text/javascript; charset=utf-8", AUTH_JS, None)
+        };
+    }
+    let relative = &path[scope.len()..];
+    match (request.method.as_str(), relative) {
+        ("GET", "/") => {
+            let html = String::from_utf8_lossy(INDEX_HTML)
+                .replace("__CSRF__", csrf)
+                .replace("__BASE__", scope)
+                .replacen("<body>", "<body data-native-dashboard>", 1);
+            response(
+                stream,
+                200,
+                "text/html; charset=utf-8",
+                html.as_bytes(),
+                None,
+            )
+        }
+        ("GET", "/app.js") => response(stream, 200, "text/javascript; charset=utf-8", APP_JS, None),
+        ("GET", "/app.css") => response(stream, 200, "text/css; charset=utf-8", css, None),
+        ("GET", "/archivo-latin.woff2") => response(stream, 200, "font/woff2", ARCHIVO, None),
+        ("GET", "/mark.svg") => response(stream, 200, "image/svg+xml", MARK, None),
+        ("GET", "/api/state") => response(
+            stream,
+            200,
+            "application/json; charset=utf-8",
+            state().as_bytes(),
+            None,
+        ),
+        (
+            "POST",
+            "/api/config" | "/api/update-check" | "/api/usage" | "/api/agents" | "/api/skills"
+            | "/api/sessions" | "/api/automation" | "/api/auto-history",
+        ) => {
+            let fields = match form(&request.body) {
+                Ok(fields) => fields,
+                Err(()) => {
+                    return response(
+                        stream,
+                        400,
+                        "application/json",
+                        br#"{"error":"invalid form body"}"#,
+                        None,
+                    )
+                }
+            };
+            let config = relative == "/api/config";
+            let card = fields
+                .iter()
+                .find(|(key, _)| relative == "/api/agents" && key == "card")
+                .and_then(|(_, value)| value.parse::<u32>().ok())
+                .filter(|number| *number > 0);
+            if fields.len()
+                != if config {
+                    4
+                } else {
+                    1 + usize::from(card.is_some())
+                }
+                || !fields
+                    .iter()
+                    .any(|(key, value)| key == "csrf" && constant_eq(value, csrf))
+            {
+                return response(
+                    stream,
+                    403,
+                    "application/json",
+                    br#"{"error":"invalid CSRF token or form"}"#,
+                    None,
+                );
+            }
+            if !config {
+                return response(
+                    stream,
+                    200,
+                    "application/json",
+                    query(relative, card).as_bytes(),
+                    None,
+                );
+            }
+            let get = |key: &str| {
+                fields
+                    .iter()
+                    .find(|(name, _)| name == key)
+                    .map(|(_, value)| value.as_str())
+            };
+            let (Some(key), Some(value), Some(scope_value)) =
+                (get("key"), get("value"), get("scope"))
+            else {
+                return response(
+                    stream,
+                    400,
+                    "application/json",
+                    br#"{"error":"key, value and scope required"}"#,
+                    None,
+                );
+            };
+            let workspace = match scope_value {
+                "user" => false,
+                "workspace" => true,
+                _ => {
+                    return response(
+                        stream,
+                        400,
+                        "application/json",
+                        br#"{"error":"invalid scope"}"#,
+                        None,
+                    )
+                }
+            };
+            match set(key, value, workspace) {
+                Ok(()) => response(stream, 200, "application/json", br#"{"ok":true}"#, None),
+                Err(error) => {
+                    let body = format!("{{\"error\":{}}}", flow(&Value::String(error), true));
+                    response(stream, 400, "application/json", body.as_bytes(), None)
+                }
+            }
+        }
+        _ => response(
+            stream,
+            404,
+            "application/json",
+            br#"{"error":"not found"}"#,
+            None,
+        ),
+    }
+}
+
+fn authorized(headers: &[(String, String)], cookie_name: &str, session: &str) -> bool {
+    let Some(cookie) = header(headers, "cookie") else {
+        return false;
+    };
+    cookie
+        .split(';')
+        .filter_map(|part| part.trim().split_once('='))
+        .any(|(name, value)| name.trim() == cookie_name && constant_eq(value.trim(), session))
+}
+
+fn constant_eq(left: &str, right: &str) -> bool {
+    let mut difference = left.len() ^ right.len();
+    for index in 0..right.len() {
+        difference |=
+            usize::from(left.as_bytes().get(index).copied().unwrap_or(0) ^ right.as_bytes()[index]);
+    }
+    difference == 0
+}
+
+fn form(body: &[u8]) -> Result<Vec<(String, String)>, ()> {
+    if body.is_empty() || body.len() > MAX_FORM {
+        return Err(());
+    }
+    let input = std::str::from_utf8(body).map_err(|_| ())?;
+    let mut fields = Vec::new();
+    for pair in input.split('&') {
+        if pair.is_empty() {
+            return Err(());
+        }
+        if fields.len() == 4 {
+            return Err(());
+        }
+        let (key, value) = pair.split_once('=').ok_or(())?;
+        let key = decode_component(key)?;
+        let value = decode_component(value)?;
+        if fields
+            .iter()
+            .any(|(existing, _): &(String, String)| existing == &key)
+        {
+            return Err(());
+        }
+        fields.push((key, value));
+    }
+    Ok(fields)
+}
+
+fn decode_component(value: &str) -> Result<String, ()> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                decoded.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                let hi = hex(bytes[index + 1]).ok_or(())?;
+                let lo = hex(bytes[index + 2]).ok_or(())?;
+                decoded.push((hi << 4) | lo);
+                index += 3;
+            }
+            b'%' => return Err(()),
+            byte => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(decoded).map_err(|_| ())
+}
+
+fn hex(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn response(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    body: &[u8],
+    cookie: Option<(&str, &str, &str)>,
+) -> io::Result<()> {
+    let reason = match status {
+        200 => "OK",
+        204 => "No Content",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        _ => "Error",
+    };
+    write!(stream, "HTTP/1.1 {status} {reason}\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nX-Frame-Options: DENY\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'\r\n")?;
+    if status != 204 {
+        write!(
+            stream,
+            "Content-Type: {content_type}\r\nContent-Length: {}\r\n",
+            body.len()
+        )?;
+    }
+    if let Some((path, name, value)) = cookie {
+        write!(stream, "Location: {path}/\r\nSet-Cookie: {name}={value}; Path={path}/; HttpOnly; SameSite=Strict\r\n")?;
+    }
+    stream.write_all(b"\r\n")?;
+    if status != 204 {
+        stream.write_all(body)?;
+    }
+    stream.flush()
+}

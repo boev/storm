@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "sections": [
+    {"name": "Goal", "required": true, "kind": "text"},
+    {"name": "What", "required": true, "kind": "text"},
+    {"name": "Done when", "required": true, "kind": "checklist", "minimum": 1},
+    {"name": "Skills", "required": false, "kind": "text"},
+    {"name": "Not now", "required": false, "kind": "text"},
+    {"name": "Timebox", "required": false, "kind": "text"},
+    {"name": "Session", "required": false, "kind": "text"},
+    {"name": "Model", "required": false, "kind": "text"}
+  ]
+}

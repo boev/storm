@@ -1,0 +1,72 @@
+# Storm AI changelog
+
+## Unreleased
+
+- **Advanced → 2** and dashboard **Automation** show when pickup ran, which card it claimed and why, or why it picked nothing. Open **Check history** for earlier decisions.
+- Auto sessions are grouped by topic. Each epic keeps its own conversation between milestones, even after switching epics or restarting. Select a running topic to watch or take over. Older mixed conversations are history only.
+- **Automatic Board Pickup** shows On or Off. The dashboard links each known topic to its GitHub issue.
+- **Dashboard and Configs** has compact rows, switches, choice lists and inline editing. **Other folder** moved to Config → **Ask for folder on New session**.
+
+- **Adding a skill** now shows a short checklist. Press `d` for details. Enter saves only when checks pass without warnings. With warnings, Enter rejects and `--yes` cannot override.
+- Development builds now check against local `main` at startup and with `strm update --check`, without downloading or installing anything.
+- Development startup and `update --check` flag OMP versions that differ from the tested pin. Run `update` on the dev launcher to install verified tools without switching Storm releases.
+- Startup, saved chats and the live chat status line show the reasoning level beside the model. Choose with Enter, correct with Backspace. **Resume previous sessions** loads history on demand and shows workspace, age and saved model, including changes made in OMP.
+- Reconnect older chats after a device renumbering by confirming the same checkout at the terminal. Chats started in the home folder can now be resumed too.
+- Fresh setups can use OMP’s `/login` and `/model` without first assigning Storm model roles.
+- Linux releases now pin OMP, RTK and Gitleaks per architecture instead of choosing versions during installation.
+- Linux x86-64 and ARM64 builds now pin OMP 19.8.4. `/status` distinguishes the running chat from a replaced launcher. Exit and resume to pick up a new build.
+- **Hey Storm** replaces `/dictate voice`. F9 or `/heystorm on` and `/heystorm off` control the background mic. “Hey Storm … Radio over” sends to the current chat. Type your own wake and closing phrases in Config → Voice. A fresh wake after a pause replaces an unfinished message instead of losing the follow-up.
+- **Hey Storm** now wakes on similar spellings like “Haystorm”. A one-line mic meter shows speech, transcription and chat delivery. Custom wake and closing phrases still require the configured words.
+- Starting with **2.0.1**, each new numbered build advances the last number. Compare `strm --version` with `/status` in an open chat.
+- For editable drafts use your usual dictation app (F8), not `/dictate on` or `/dictate always`. Saved `dictate` defaults no longer apply. Old commands point to the new controls; `/dictate off` still stops the mic.
+- Older Git-source installations need one update from the new checkout. From the checkout root, run `cargo run --locked --offline --manifest-path strm/Cargo.toml --bin strm -- update`.
+- Saving model settings rebuilds the OMP overlay immediately. Doctor distinguishes a stale overlay from a damaged file.
+- Specialist model pins take priority over the lead in chat and on cards. Chat reports when a specialist falls back to another model.
+- Ask about recorded decisions, replacements and changes with `strm brain ask "question"` or the `brain_ask` chat tool.
+- Browse manual and auto session timelines, open recent steps read-only and copy the terminal command to continue.
+- See installed skills, their sources, load folders and declared versions in the dashboard.
+- Inspect role models, effort and provider sign-in in Agents, including overrides from a board card.
+- Search Config by key or meaning. Preview the exact terminal command before saving a user or workspace setting.
+- See the percentages used and left beside each subscription reset in Overview and Usage. Check board settings in Overview and check for updates without installing them with `strm update --check`.
+- Switch between dark and light with the sun or moon in the sidebar. Both modes use blue. On phones, open Menu to reach the switch.
+- See optional OMP features in Doctor and Config. Archive lookup, automatic lesson capture and spoken replies now default off in Storm. Existing `storm.yml` choices win.
+- The Rust binary is now `strm`. The legacy Python updater cannot switch automatically: preserve your Python launcher and profile before installing the verified native release. The Rust board timer is not enabled by installation.
+- The previous `strm config export/import`, `strm mcp`, `strm access` and Brain editing commands are not part of the native executable. Back up `storm.yml` directly; OMP owns its optional MCP bindings. Existing Brain data and credentials are left untouched.
+
+- Start `strm ai` from anywhere: pick up a recent chat or start in a saved project. Setup no longer asks for a work folder.
+- Storm uses its pinned OMP without installing an `omp` command. If you use `omp` separately, keep your own installation.
+- In ask mode, see update notes after accepting; declining goes straight to the chooser. Startup shows the wordmark once.
+- Storm ships a shorter working agreement. Normal asks only for decisions that need you; Humanless records blocked actions and keeps working.
+- Larger work follows the configured review policy, which requires two distinct review focuses and does not require separate provider families.
+- Set up Storm on Linux with guided AI sign-in. `strm setup --yes` initializes local defaults only. Review and apply a separate plan to join or create a private GitHub Project. Pickup stays paused, and undo restores only local settings.
+- Review, add, list and remove extension packs through `strm pack`. Pack scripts and tool installation are not supported. Board lint and pickup now use the same owner-selected card rule.
+- Board pickup uses the coding template and bundled skills from the Rust build, even if a Python installation is still on disk.
+- Before starting a Rust board run, STRM fetches the checkout’s locked crates into its dedicated cache. The worker and acceptance checks use that cache read-only and offline.
+- Watch a running card or take over without granting extra tools. Idle board ticks do not start a model.
+- `strm board tick` names the process holding the pickup lock outside the timer. If a hand session has held it for more than 30 minutes, the tick suggests closing that session to release it.
+- Open the Dashboard or Setup from `strm ai` → Advanced, or pause automated board pickup without leaving the menu.
+- See the full STRM AI wordmark in a colored chat terminal at least 80 columns wide, or a one-line header otherwise.
+- Choose a GitHub release, a GitHub branch or a clean local checkout as the update source. GitHub updates use your signed-in account.
+- Update from a STRM AI folder inside a monorepo. The build shows the monorepo commit.
+- Changing update sources requires confirmation, and Storm only offers a cross-source build when Git history proves it is newer. If a candidate cannot read your settings, Storm keeps the current build.
+- Invalid optional settings no longer stop chats from opening. Storm warns and turns off the affected feature until you fix its settings.
+- See installed versions and the configured model at interactive start. Automatic updates show the old and new commit.
+- OMP keeps its native to-do colors in Storm chats, and the task progress bar is blue again.
+- Storm keeps setup choices and workspace overrides in `storm.yml`. Plain OMP still uses its own settings.
+- See at a glance whether the chat is working, idle or waiting for your approval. The status row uses theme colors and symbols and puts the view last.
+- Use `/strm` or `/status` in chat to check for updates, refresh skill and agent status, and see what Storm synced without restarting.
+- Find Storm, OMP, and project paths in `strm doctor` and the dashboard’s Files page. Chat startup shows the selected project.
+
+## 0.9.0
+
+- Start or resume Storm chats from any project without initializing it. The chooser shows recent sessions across folders and marks those in the current folder.
+- See each effective setting once, with its source, and costs rounded to cents. Choose model providers and the optional advisor in Setup or Settings without changing plain OMP; move old workspace advisor overrides and `omp.enabledModels` filters to those controls.
+- Find 29 public commands in `strm --help`. Use `strm --version`, bare groups, `strm config KEY` and `config export` or `import`; removed commands explain their replacements and exit 2. See the controller guide for the optional pre-commit scan in seeded workspaces.
+- Open the dashboard for a one-screen Home and linkable pages. Press Ctrl+K to find a page or setting; Settings shows changes first, and Usage charts spend by day, model and recorded role.
+- Use `./install.sh --dev` to activate a checkout without rerunning Setup. New chats show the version, contract hash, agent and skill counts; release notes or dev commit subjects appear once per version.
+
+## 0.8.0
+
+- Use `strm config` to inspect and change layered Storm settings.
+- Open the local dashboard for settings, sessions, usage, jobs, and approvals.
+- Use the bundled skills or save your own without copying them into each project.
