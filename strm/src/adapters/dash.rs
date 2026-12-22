@@ -38,16 +38,11 @@ fn bind_loopback(ip: IpAddr, port: u16) -> io::Result<TcpListener> {
     })
 }
 
-pub(crate) struct VoiceInstall<'a> {
-    pub model: &'a str,
-    pub bytes: u64,
-}
-
 pub(crate) fn serve(
     port: u16,
     css: &[u8],
     state: impl Fn() -> String,
-    query: impl Fn(&str, Option<u32>, Option<VoiceInstall<'_>>) -> String,
+    query: impl Fn(&str, Option<u32>) -> String,
     set: impl Fn(&str, &str, bool) -> Result<(), String>,
 ) -> io::Result<()> {
     // Browsers may prefer ::1 for localhost. Never direct a login to a port
@@ -329,7 +324,7 @@ fn handle(
     csrf: &str,
     css: &[u8],
     state: &impl Fn() -> String,
-    query: &impl Fn(&str, Option<u32>, Option<VoiceInstall<'_>>) -> String,
+    query: &impl Fn(&str, Option<u32>) -> String,
     set: &impl Fn(&str, &str, bool) -> Result<(), String>,
 ) -> io::Result<()> {
     let request = match read_request(stream) {
@@ -487,8 +482,7 @@ fn handle(
         (
             "POST",
             "/api/config" | "/api/update-check" | "/api/usage" | "/api/agents" | "/api/skills"
-            | "/api/sessions" | "/api/automation" | "/api/auto-history" | "/api/voice-status"
-            | "/api/voice-install",
+            | "/api/sessions" | "/api/automation" | "/api/auto-history",
         ) => {
             let fields = match form(&request.body) {
                 Ok(fields) => fields,
@@ -509,7 +503,6 @@ fn handle(
                     .find(|(name, _)| name == key)
                     .map(|(_, value)| value.as_str())
             };
-            let install = relative == "/api/voice-install";
             let card = fields
                 .iter()
                 .find(|(key, _)| relative == "/api/agents" && key == "card")
@@ -518,8 +511,6 @@ fn handle(
             if fields.len()
                 != if config {
                     4
-                } else if install {
-                    3
                 } else {
                     1 + usize::from(card.is_some())
                 }
@@ -536,28 +527,11 @@ fn handle(
                 );
             }
             if !config {
-                let request = if install {
-                    let (Some(model), Some(bytes)) = (
-                        get("model"),
-                        get("bytes").and_then(|n| n.parse::<u64>().ok()),
-                    ) else {
-                        return response(
-                            stream,
-                            400,
-                            "application/json",
-                            br#"{"error":"Voice model and download size required"}"#,
-                            None,
-                        );
-                    };
-                    Some(VoiceInstall { model, bytes })
-                } else {
-                    None
-                };
                 return response(
                     stream,
                     200,
                     "application/json",
-                    query(relative, card, request).as_bytes(),
+                    query(relative, card).as_bytes(),
                     None,
                 );
             }

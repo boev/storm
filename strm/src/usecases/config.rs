@@ -294,6 +294,8 @@ fn edit(
         .unwrap_or(b"version: 1\n");
     let candidate = editor.edit(input).map_err(ReadError::Editor)?;
     let edited = parse_profile(&candidate, location.path)?;
+    let before = parse_profile(input, location.path)?;
+    config::check_policy(&before, &edited).map_err(ReadError::Config)?;
     let content = if workspace {
         config::validate_workspace(&edited, location.home).map_err(ReadError::Config)?;
         config::store_workspace(&mut profile, location.root, edited).map_err(ReadError::Config)?;

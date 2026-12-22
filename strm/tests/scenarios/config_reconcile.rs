@@ -274,7 +274,7 @@ fn retired_dictation_does_not_change_the_saved_profile() {
     for value in ["off", "on", "always"] {
         let refused = run_cli(&rust, &home, &["config", "set", "dictate", value, "--json"]);
         assert_eq!(refused.status.code(), Some(1));
-        assert!(String::from_utf8_lossy(&refused.stderr).contains("/heystorm"));
+        assert!(String::from_utf8_lossy(&refused.stderr).contains("omp.stt.enabled"));
         assert_eq!(fs::read(&profile).unwrap(), before);
     }
 }

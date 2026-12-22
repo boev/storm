@@ -5,6 +5,21 @@
     {"key": "startup.checkUpdate", "value": false, "reason": "Use strm update for reviewed product updates."},
     {"key": "startup.setupWizard", "value": false, "reason": "Storm owns setup and setup policy."},
     {"key": "task.maxRecursionDepth", "value": 1, "reason": "Limit nested agent recursion to Storm's bounded policy."},
-    {"key": "extensionRenderers.transcriptPresenters", "value": true, "reason": "Storm extensions require transcript presenters for trusted output."}
+    {"key": "extensionRenderers.transcriptPresenters", "value": true, "reason": "Storm extensions require transcript presenters for trusted output."},
+    {"key": "dev.autoqa", "value": false, "reason": "Keep sessions, prompts and reports off OMP's servers."},
+    {"key": "dev.autoqaPush.endpoint", "value": "", "reason": "Keep sessions, prompts and reports off OMP's servers."},
+    {"key": "share.serverUrl", "value": "https://127.0.0.1:9/s", "reason": "Keep sessions, prompts and reports off OMP's servers."},
+    {"key": "collab.autoStart", "value": "off", "reason": "Keep sessions, prompts and reports off OMP's servers."},
+    {"key": "collab.relayUrl", "value": "wss://127.0.0.1:9", "reason": "Keep sessions, prompts and reports off OMP's servers."},
+    {"key": "stream.serverUrl", "value": "https://127.0.0.1:9", "reason": "Keep sessions, prompts and reports off OMP's servers."},
+    {"key": "skills.registryUrl", "value": "https://127.0.0.1:9", "reason": "Add skills through strm skills, which checks them first."},
+    {"key": "spotlight.experiment.enabled", "value": false, "reason": "Keep sessions, prompts and reports off OMP's servers."},
+    {"key": "models.noSpotlight", "value": true, "reason": "Prompts go only to the providers you choose."},
+    {"key": "models.noJudge", "value": true, "reason": "Prompts go only to the providers you choose."},
+    {"key": "telemetry.otlpExportEnabled", "value": false, "reason": "Keep sessions, prompts and reports off OMP's servers."},
+    {"key": "images.urls.enabled", "value": false, "reason": "Never upload images to public hosts."},
+    {"key": "images.questionRouting", "value": "active", "reason": "Prompts go only to the providers you choose."},
+    {"key": "speech.cloud", "value": false, "reason": "Prompts go only to the providers you choose."},
+    {"key": "providers.openai-codex.daybreak", "value": false, "reason": "Do not opt sessions in to provider training."}
   ]
 }

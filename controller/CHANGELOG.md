@@ -6,10 +6,18 @@
 - **Doctor** recognizes intact themes from older installations instead of reporting them as damaged.
 
 - **Boards** now use reviewer and owner roles for questions. After two failed runs, only the repository owner listed on the team can approve a retry. Post `Approve retry` as the entire first line of a new comment. A trusted team member must then reapply Ready. Previous approval wording no longer unlocks a retry.
+- **Two machines, one board:** a check no longer blocks a card that is still running on another computer. If that computer is gone for good, move the card out of Running yourself. Update every machine that runs pickup.
+- **Automatic notes** no longer push conflict markers, leave a checkout in the middle of a rebase, or publish your other unpushed commits. When notes can’t be pushed safely they stay committed locally. Repositories without every configured folder now work.
+- `strm --help` no longer lists `access` and `jobs`, which had no working command.
 - **Workspace guidance** asks agents to follow the project’s own checks, review process and permissions.
 
-- **Storm Voice** shares one local Whisper setup for optional F8 editable drafts and F9 hands-free chat. In **Config → Voice settings**, select the model, language, microphone and phrases. Reuse compatible OpenWhispr files or confirm a verified download. F8 stays external by default.
-- **Hey Storm** starts off. Activating it in another chat stops the previous listener. Entering Auto or staying silent for 30 seconds turns it off until you start it again.
+- **Only what you name is used.** Choosing Claude, OpenAI or custom providers now blocks every other provider OMP knows. OMP no longer contacts open model catalogs at startup, and helper jobs use your `smol` or `default` model when one is set. `providers: custom` allows only the providers named under `models`.
+- **Web access** has two settings. `web.search` is your provider's own search, `off` or a list of engines. `web.sites` limits the websites agent tools may open.
+- Web search works again when `providers` is `claude`, `openai` or `both`.
+- **OMP sharing, live streaming, tool reports, telemetry and public image uploads are locked off.** `/share` and `/collab` are disabled.
+- **Skills** made for other tools (`.claude/skills`, `.agents/skills`) no longer load by themselves.
+- `strm models` and setup list chat models only, without free, local or helper models.
+- **Dictation** replaces Storm Voice, F8 drafts and Hey Storm. Turn on `omp.stt.enabled` and hold Space. Speech is transcribed on this computer. Old `voice` settings are ignored, and so are saved values that conflict with a new lock. You can delete `~/.local/share/storm/voice`.
 
 - **Humanless** can investigate alternatives and repeat checks while making progress. It still respects permissions and limits.
 - **Skills** now include two guides: `strm-setup` for everyday use and configuration, and `strm-playbook` for boards. The `trunk-based-dev` workflow remains available for landing cards. Update cards that name retired helper skills before running them.
@@ -31,10 +39,7 @@
 - Fresh setups can use OMP’s `/login` and `/model` without first assigning Storm model roles.
 - Linux releases now pin OMP, RTK and Gitleaks per architecture instead of choosing versions during installation.
 - Linux x86-64 and ARM64 builds now pin OMP 19.8.4. `/status` distinguishes the running chat from a replaced launcher. Exit and resume to pick up a new build.
-- **Hey Storm** replaces `/dictate voice`. F9 or `/heystorm on` and `/heystorm off` control the background mic. “Hey Storm … Radio over” sends to the current chat. Type your own wake and closing phrases in Config → Voice. A fresh wake after a pause replaces an unfinished message instead of losing the follow-up.
-- **Hey Storm** now wakes on similar spellings like “Haystorm”. A one-line mic meter shows speech, transcription and chat delivery. Custom wake and closing phrases still require the configured words.
 - Starting with **2.0.1**, each new numbered build advances the last number. Compare `strm --version` with `/status` in an open chat.
-- For editable drafts use your usual dictation app (F8), not `/dictate on` or `/dictate always`. Saved `dictate` defaults no longer apply. Old commands point to the new controls; `/dictate off` still stops the mic.
 - Older Git-source installations need one update from the new checkout. From the checkout root, run `cargo run --locked --offline --manifest-path strm/Cargo.toml --bin strm -- update`.
 - Saving model settings rebuilds the OMP overlay immediately. Doctor distinguishes a stale overlay from a damaged file.
 - Specialist model pins take priority over the lead in chat and on cards. Chat reports when a specialist falls back to another model.

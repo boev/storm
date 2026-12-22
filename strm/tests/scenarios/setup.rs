@@ -71,7 +71,13 @@ fn install_mock_omp_catalog(
         )?;
     }
     let openai_model = r#"{"provider":"openai-codex","selector":"openai-codex/test","name":"Fixture Model","deprecated":false,"capabilities":{"reasoning":"strong"},"role_fit":{"default":"strong","coder":"strong","reviewer":"good","researcher":"good","advisor":"good"}}"#;
-    let local_model = r#"{"provider":"local","selector":"local/model:8b","name":"Local Fixture","costClass":"free","deprecated":false,"role_fit":{"default":"good"}}"#;
+    let unlisted = [
+        r#"{"provider":"ollama","kind":"chat","selector":"ollama/model:8b"}"#,
+        r#"{"provider":"openrouter","kind":"chat","selector":"openrouter/lab/model:free"}"#,
+        r#"{"provider":"kilo","kind":"chat","selector":"kilo/giveaway","pricingStatus":"fixed","cost":{"input":0,"output":0}}"#,
+        r#"{"provider":"web","kind":"search","selector":"web/duckduckgo"}"#,
+        r#"{"provider":"local","kind":"tiny","selector":"local/tiny-1b"}"#,
+    ];
     let openai_catalog = format!(r#"{{"models":[{openai_model}]}}"#);
     let all_catalog = if !include_catalog_models {
         r#"{"models":[]}"#.to_owned()
@@ -84,7 +90,7 @@ fn install_mock_omp_catalog(
                 r#"{"provider":"anthropic","selector":"anthropic/claude-sonnet-5-6"}"#,
             ]);
         }
-        models.push(local_model);
+        models.extend(unlisted);
         format!(r#"{{"models":[{}]}}"#, models.join(","))
     };
     fixture_tool(
@@ -344,31 +350,10 @@ fn setup_plan_rejects_unlisted_providers_and_keeps_colon_model_tags() -> io::Res
 
     let list = run(&binary, &home, &["models"])?;
     let list = String::from_utf8_lossy(&list.stdout);
-    assert!(list.contains("local/model:8b  [Local candidate · endpoint unverified]"));
-    let catalog = run(&binary, &home, &["models", "--json"])?;
-    let catalog: serde_json::Value = serde_json::from_slice(&catalog.stdout)?;
-    let local = catalog["models"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["selector"] == "local/model:8b")
-        .unwrap();
-    assert_eq!(local["family"], "local-candidate");
-    assert_eq!(local["cost_class"], "unknown");
-
-    let tagged = run(
-        &binary,
-        &home,
-        &[
-            "setup",
-            "plan",
-            "--json",
-            "--want",
-            "model:default=local/model:8b:high",
-        ],
-    )?;
-    assert_success(&tagged, &["setup", "plan", "--json"]);
-    assert!(String::from_utf8_lossy(&tagged.stdout).contains("local/model:8b:high"));
+    assert_eq!(
+        list, "openai-codex/test\n",
+        "search engines, helpers, local and free models are not offered"
+    );
     Ok(())
 }
 
@@ -388,7 +373,7 @@ fn setup_plan_rejects_saved_voice_defaults_without_changing_preferences() -> io:
         &["setup", "plan", "--json", "--want", "set:dictate=always"],
     )?;
     assert!(!planned.status.success());
-    assert!(String::from_utf8_lossy(&planned.stderr).contains("/heystorm"));
+    assert!(String::from_utf8_lossy(&planned.stderr).contains("omp.stt.enabled"));
     assert_eq!(fs::read_to_string(&profile)?, original);
     Ok(())
 }

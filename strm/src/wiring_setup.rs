@@ -615,9 +615,6 @@ fn display(value: &Value, json: bool) -> String {
     for row in rows(value, "models") {
         if let Some(selector) = field(row, "selector") {
             output.push_str(selector);
-            if field(row, "family") == Some("local-candidate") {
-                output.push_str("  [Local candidate · endpoint unverified]");
-            }
             output.push('\n');
         }
     }

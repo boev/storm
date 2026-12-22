@@ -10,7 +10,7 @@ import { userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DecisionLog, decisionSchema, decisionSummary, decisionText, HUMANLESS_POLICY, NORMAL_POLICY } from './storm-decisions.mjs';
-import { registerDictation } from './storm-dictate.mjs';
+import { siteGuard } from './storm-web.mjs';
 
 const ESC = '\x1b[';
 const COLOR = process.env.NO_COLOR === undefined && process.env.TERM !== 'dumb' && Boolean(process.stdout.isTTY);
@@ -805,12 +805,22 @@ export function registerStorm(pi, { exec = execFile, now = Date.now, release = R
     if (main(ctx) && event.source === 'interactive' && event.text.trim() === '/status') {
       return { action: 'transform', text: '/strm' };
     }
+    if (!main(ctx) || event.source !== 'interactive') return;
+    const [command] = event.text.trim().toLowerCase().split(/\s/, 1);
+    if (['/share', '/collab', '/join'].includes(command)) {
+      notice(ctx, 'Off in Storm · sessions stay on this computer', 'warning');
+      return { handled: true };
+    }
+    if (['/heystorm', '/dictate'].includes(command)) {
+      notice(ctx, 'Storm voice was removed · turn on Dictation in Config, restart and hold Space');
+      return { handled: true };
+    }
   });
   pi.on('session_switch', (event, ctx) => {
     clearStatus(event, ctx);
   });
-  const dictation = board ? undefined : registerDictation(pi, undefined,
-    (row, width) => [current(fit(row, width).trimEnd())]);
+  const guard = siteGuard(process.env.STORM_WEB_SITES);
+  if (guard) pi.on('tool_call', event => guard(event));
   pi.registerCommand('strm', { description: 'Refresh Storm status (alias: /status)', handler: async (args, ctx) => {
     if (!main(ctx) || !ctx.hasUI) return;
     if (args.trim()) return notice(ctx, 'Usage: /strm or /status', 'error');
@@ -822,8 +832,6 @@ export function registerStorm(pi, { exec = execFile, now = Date.now, release = R
       const installed = (await configCall(ctx, ['--version'])).trim();
       if (running !== installed) components.push(['Installed', installed, null, 'Exit → strm ai → Resume previous sessions']);
       const { effective: settings } = await jsonTool(ctx, ['config']);
-      if (dictation) components.push(['Voice', dictation.status(), null,
-        process.env.STORM_VOICE_F8 === 'storm' ? 'F8 Dictate · F9 Hey Storm' : 'F9 Hey Storm']);
       const info = {
         update: 'Storm status',
         components,
@@ -1056,8 +1064,7 @@ export function registerStorm(pi, { exec = execFile, now = Date.now, release = R
     if (focus && (focus.length > 36 || !/^(?:any|(?:epic +)?#?[1-9]\d{0,9})$/i.test(focus) ||
         Number(focus.match(/\d+$/)?.[0]) > 0xffffffff))
       return notice(ctx, 'Usage: /auto epic 123 | /auto any', 'error');
-    // Stop capture before handing the tty to Auto, including its read-only viewer.
-    const ok = await dictation.duringAuto(ctx, () => ctx.ui.custom((ui, _theme, _keys, done) => {
+    const ok = await ctx.ui.custom((ui, _theme, _keys, done) => {
       setImmediate(async () => {
         try {
           const success = await ui.suspend(() => new Promise(resolve => {
@@ -1071,7 +1078,7 @@ export function registerStorm(pi, { exec = execFile, now = Date.now, release = R
         }
       });
       return { render: () => [], invalidate() {} };
-    }));
+    });
     if (!ok) notice(ctx, 'Auto session unavailable · check board setup and pickup status', 'error');
   } });
   pi.registerCommand('activity', { description: 'Current turn reasoning and commands', handler: async (_args, ctx) => activity(ctx) });

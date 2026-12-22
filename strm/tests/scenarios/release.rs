@@ -299,7 +299,7 @@ fn archive(home: &TempHome, version: &str, tools: &ToolSet) -> io::Result<Vec<u8
         "controller/catalog/skills/trunk-based-dev/SKILL.md",
         "controller/lib/storm.js",
         "controller/lib/storm-decisions.mjs",
-        "controller/lib/storm-dictate.mjs",
+        "controller/lib/storm-web.mjs",
         "controller/policies/normal.md",
         "controller/policies/humanless.md",
         "controller/themes/dusk.json",

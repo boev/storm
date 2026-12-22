@@ -42,6 +42,48 @@ pub(crate) fn thinking_level(value: &str) -> bool {
     THINKING_LEVELS.contains(&value)
 }
 
+/// Providers in the pinned OMP. It contacts several of them at startup without a sign-in,
+/// so each one that was not chosen must be named here. The pinned-engine check records
+/// real traffic and fails when a new OMP adds another.
+#[rustfmt::skip]
+const PROVIDERS: &[&str] = &[
+    "aiand", "aimlapi", "alibaba-coding-plan", "alibaba-token-plan", "amazon-bedrock",
+    "anthropic", "arkanecloud", "azure", "baseten", "bedrock-mantle", "bifrost", "cerebras",
+    "charm-hyper", "chutes", "cline-pass", "cloudflare-workers-ai", "commandcode", "cursor",
+    "deepinfra", "deepseek", "devin", "firepass", "fireworks", "github-copilot",
+    "gitlab-duo-agent", "gmi-cloud", "google", "google-vertex", "groq", "helmcode", "inception",
+    "kilo", "kimi-code", "kimi-code-global", "kiro", "liquid", "litellm", "llama.cpp",
+    "lm-studio", "minimax", "minimax-cn", "minimax-code", "minimax-code-cn", "mistral", "modal",
+    "moonshot", "nace", "nanogpt", "novita", "nvidia", "ollama", "ollama-cloud", "openai",
+    "openai-codex", "opencode-go", "opencode-zen", "openrouter", "otari", "qwen-portal",
+    "refuseless", "sambanova", "scaleway", "stepfun", "string", "subq", "synthetic", "together",
+    "typesafe", "umans", "venice", "vercel-ai-gateway", "verda", "vllm", "wafer-serverless",
+    "xai", "xai-oauth", "xiaomi", "xiaomi-token-plan-ams", "xiaomi-token-plan-cn",
+    "xiaomi-token-plan-sgp", "yolo-auto", "zai", "zenmux", "zhipu-coding-plan",
+];
+
+/// Usable without a deliberate sign-in: open catalogs, local servers and ambient cloud keys.
+const UNINVITED: &[&str] = &[
+    "alibaba-coding-plan",
+    "alibaba-token-plan",
+    "amazon-bedrock",
+    "bedrock-mantle",
+    "charm-hyper",
+    "commandcode",
+    "google-vertex",
+    "kilo",
+    "litellm",
+    "llama.cpp",
+    "lm-studio",
+    "ollama",
+    "typesafe",
+    "venice",
+    "vllm",
+    "zenmux",
+];
+
+const DICTATION: &str = "local/fluid-speech-pro";
+
 #[derive(Default)]
 pub(crate) struct Inputs {
     pub(crate) native_disabled_providers: Option<Value>,
@@ -60,6 +102,8 @@ pub(crate) fn artifacts(profile: &Value, inputs: &Inputs) -> Result<[Vec<u8>; 3]
     apply_model_scope(&mut overlay, profile, models, inputs)?;
     merge_native_disabled(&mut overlay, inputs);
     apply_model_roles(&mut overlay, models, inputs);
+    apply_web(&mut overlay, profile);
+    apply_dictation(&mut overlay, models);
     apply_skill_directories(&mut overlay, inputs);
 
     let overlay_bytes = pretty_json(&Value::Mapping(overlay));
@@ -74,45 +118,72 @@ pub(crate) fn dashboard_css() -> Result<Vec<u8>, ConfigError> {
     theme_css(&theme)
 }
 
-pub(crate) fn needs_native_disabled_providers(
-    profile: &Value,
-    inputs: &Inputs,
-) -> Result<bool, ConfigError> {
-    let profile =
-        as_mapping(profile).ok_or_else(|| config::invalid("Storm profile must be a mapping"))?;
-    if mapping(profile, "omp").is_some_and(|omp| omp.contains_key("disabledProviders")) {
-        return Ok(true);
-    }
-    let models =
-        mapping(profile, "models").ok_or_else(|| config::invalid("models must be a mapping"))?;
-    Ok(model_scope(profile, models, inputs)?.is_some_and(|scope| !scope.disallowed.is_empty()))
+struct ModelScope {
+    providers: Option<Vec<String>>,
+    disallowed: Vec<String>,
 }
 
-struct ModelScope {
-    providers: Vec<String>,
-    disallowed: Vec<String>,
+/// What to block while OMP lists models, before the launch overlay exists. A role left
+/// over from an earlier choice does not invite its provider back.
+pub(crate) fn catalog_block(profile: &Mapping) -> Vec<String> {
+    let empty = Mapping::default();
+    let models = mapping(profile, "models").unwrap_or(&empty);
+    let selected = text(profile.get("providers"))
+        .and_then(|choice| selected_providers(choice, models).ok())
+        .flatten();
+    uninvited(models, selected.as_deref())
+}
+
+fn uninvited(models: &Mapping, selected: Option<&[String]>) -> Vec<String> {
+    let named = configured_providers(models);
+    let invited = |provider: &str| {
+        named.contains_key(provider)
+            && selected.is_none_or(|list| list.iter().any(|name| name == provider))
+    };
+    UNINVITED
+        .iter()
+        .filter(|provider| !invited(provider))
+        .map(|provider| (*provider).to_owned())
+        .collect()
+}
+
+/// Every known provider outside the user's choice, for the chat and the board worker.
+pub(crate) fn blocked_providers(
+    profile: &Mapping,
+    models: &Mapping,
+) -> Result<(Option<Vec<String>>, Vec<String>), ConfigError> {
+    let choice =
+        text(profile.get("providers")).ok_or_else(|| config::invalid("providers must be text"))?;
+    let selected = selected_providers(choice, models)?;
+    let blocked = match &selected {
+        Some(selected) => PROVIDERS
+            .iter()
+            .filter(|provider| !selected.iter().any(|name| name == *provider))
+            .map(|provider| (*provider).to_owned())
+            .collect(),
+        None => uninvited(models, None),
+    };
+    Ok((selected, blocked))
 }
 
 fn model_scope(
     profile: &Mapping,
     models: &Mapping,
     inputs: &Inputs,
-) -> Result<Option<ModelScope>, ConfigError> {
-    let choice =
-        text(profile.get("providers")).ok_or_else(|| config::invalid("providers must be text"))?;
-    let Some(providers) = selected_providers(choice, models)? else {
-        return Ok(None);
-    };
-    let disallowed = inputs
-        .available_providers
-        .iter()
-        .filter(|provider| !providers.contains(provider))
-        .cloned()
-        .collect();
-    Ok(Some(ModelScope {
+) -> Result<ModelScope, ConfigError> {
+    let (providers, mut disallowed) = blocked_providers(profile, models)?;
+    if let Some(providers) = &providers {
+        for provider in &inputs.available_providers {
+            if !providers.contains(provider) && !disallowed.contains(provider) {
+                disallowed.push(provider.clone());
+            }
+        }
+    }
+    disallowed.sort_unstable();
+    Ok(ModelScope {
         providers,
         disallowed,
-    }))
+    })
 }
 
 pub(super) fn selected_providers(
@@ -120,7 +191,15 @@ pub(super) fn selected_providers(
     models: &Mapping,
 ) -> Result<Option<Vec<String>>, ConfigError> {
     let providers = match choice {
-        "all" | "custom" => return Ok(None),
+        "all" => return Ok(None),
+        "custom" => {
+            // Exactly the providers named by a model role.
+            let named: Vec<_> = configured_providers(models)
+                .into_keys()
+                .filter(|provider| provider != "local")
+                .collect();
+            return Ok(Some(named));
+        }
         "claude" | "openai" | "both" => {
             let mut selected = Vec::new();
             if choice == "claude" || choice == "both" {
@@ -161,32 +240,26 @@ fn apply_model_scope(
     models: &Mapping,
     inputs: &Inputs,
 ) -> Result<(), ConfigError> {
-    let Some(scope) = model_scope(profile, models, inputs)? else {
-        if models.keys().next().is_some() {
-            overlay.insert("enabledModels".into(), Value::Sequence(Vec::new()));
-        }
-        return Ok(());
-    };
-    let enabled = scope
-        .providers
-        .iter()
-        .map(|provider| Value::String(format!("{provider}/*")))
-        .collect::<Vec<_>>();
-    overlay.insert("enabledModels".into(), Value::Sequence(enabled));
-    if !scope.disallowed.is_empty() {
-        let mut disabled = sequence(overlay.get("disabledProviders"))
-            .unwrap_or_default()
-            .to_vec();
-        for provider in scope.disallowed {
-            if !disabled
-                .iter()
-                .any(|value| text(Some(value)) == Some(provider.as_str()))
-            {
-                disabled.push(Value::String(provider));
-            }
-        }
-        overlay.insert("disabledProviders".into(), Value::Sequence(disabled));
+    let scope = model_scope(profile, models, inputs)?;
+    if let Some(providers) = &scope.providers {
+        let enabled = providers
+            .iter()
+            .map(|provider| Value::String(format!("{provider}/*")))
+            .collect::<Vec<_>>();
+        overlay.insert("enabledModels".into(), Value::Sequence(enabled));
+    } else if models.keys().next().is_some() {
+        overlay.insert("enabledModels".into(), Value::Sequence(Vec::new()));
     }
+    let mut disabled = sequence(overlay.get("disabledProviders"))
+        .unwrap_or_default()
+        .to_vec();
+    for provider in scope.disallowed {
+        let provider = Value::String(provider);
+        if !disabled.contains(&provider) {
+            disabled.push(provider);
+        }
+    }
+    overlay.insert("disabledProviders".into(), Value::Sequence(disabled));
     Ok(())
 }
 
@@ -303,7 +376,8 @@ fn apply_model_roles(overlay: &mut Mapping, models: &Mapping, inputs: &Inputs) {
         task.insert("agentModelOverrides".into(), Value::Mapping(overrides));
         overlay.insert("task".into(), Value::Mapping(task));
     }
-    let mut roles = models.clone();
+    let native = inputs.native_model_roles.as_ref().and_then(as_mapping);
+    let mut roles = with_helper_roles(models, native);
     if let Some(Value::Mapping(native)) = inputs.native_model_roles.as_ref() {
         for role in native.keys() {
             if !roles.contains_key(role) {
@@ -312,6 +386,64 @@ fn apply_model_roles(overlay: &mut Mapping, models: &Mapping, inputs: &Inputs) {
         }
     }
     overlay.insert("modelRoles".into(), Value::Mapping(roles));
+}
+
+/// OMP picks its own model for an empty role. Give helpers the user's model instead.
+pub(crate) fn with_helper_roles(models: &Mapping, native: Option<&Mapping>) -> Mapping {
+    let mut roles = models.clone();
+    let main = [Some(models), native]
+        .into_iter()
+        .flatten()
+        .filter_map(|roles| roles.get("default"))
+        .find(|model| text(Some(model)).is_some());
+    let Some(main) = main.cloned() else {
+        return roles;
+    };
+    for role in ["smol", "slow", "plan", "vision", "task", "commit"] {
+        roles.set_default(role, main.clone());
+    }
+    let small = roles.get("smol").cloned().unwrap_or(main);
+    for role in ["tiny", "memory", "widget", "judge"] {
+        roles.set_default(role, small.clone());
+    }
+    roles
+}
+
+fn apply_web(overlay: &mut Mapping, profile: &Mapping) {
+    let search = mapping(profile, "web").and_then(|web| web.get("search"));
+    let chain = match search {
+        Some(Value::Sequence(engines)) => {
+            // Naming an engine is the consent that the keyless switch otherwise withholds.
+            config::set_path(overlay, "providers.webKeyless", Value::Bool(true));
+            engines
+                .iter()
+                .filter_map(|engine| text(Some(engine)))
+                .map(|engine| format!("web/{engine}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        }
+        search => {
+            if text(search) == Some("off") {
+                config::set_path(overlay, "web_search.enabled", Value::Bool(false));
+            }
+            "web/hosted".into()
+        }
+    };
+    config::set_path(overlay, "modelRoles.web", Value::String(chain));
+}
+
+fn apply_dictation(overlay: &mut Mapping, models: &Mapping) {
+    let model = text(models.get("dictation")).unwrap_or(DICTATION);
+    config::set_path(overlay, "modelRoles.dictation", Value::String(model.into()));
+    if mapping(overlay, "retry").is_some_and(|retry| mapping(retry, "fallbackChains").is_some()) {
+        for role in ["dictation", "web"] {
+            config::set_path(
+                overlay,
+                &format!("retry.fallbackChains.{role}"),
+                Value::Sequence(Vec::new()),
+            );
+        }
+    }
 }
 
 fn apply_skill_directories(overlay: &mut Mapping, inputs: &Inputs) {
@@ -495,12 +627,32 @@ mod tests {
         let overlay = as_mapping(&overlay).unwrap();
         let expected = parsed(r#"["anthropic/*", "openai-codex/*"]"#);
         assert_eq!(overlay.get("enabledModels"), Some(&expected));
-        let expected = parsed(r#"["native-blocked", "storm-blocked", "ollama", "openai", "zai"]"#);
-        assert_eq!(overlay.get("disabledProviders"), Some(&expected));
-        let expected = parsed(
-            r#"{"coder": "openai-codex/coder", "default": "anthropic/sonnet", "nativeOnly": null}"#,
-        );
-        assert_eq!(overlay.get("modelRoles"), Some(&expected));
+        let blocked = sequence(overlay.get("disabledProviders")).unwrap();
+        for name in [
+            "native-blocked",
+            "storm-blocked",
+            "ollama",
+            "openai",
+            "zai",
+            "kilo",
+        ] {
+            assert!(blocked.contains(&Value::String(name.into())), "{name}");
+        }
+        for name in ["anthropic", "openai-codex", "local", "web"] {
+            assert!(!blocked.contains(&Value::String(name.into())), "{name}");
+        }
+        let roles = mapping(overlay, "modelRoles").unwrap();
+        for (role, model) in [
+            ("coder", "openai-codex/coder"),
+            ("default", "anthropic/sonnet"),
+            ("smol", "anthropic/sonnet"),
+            ("tiny", "anthropic/sonnet"),
+            ("web", "web/hosted"),
+            ("dictation", "local/fluid-speech-pro"),
+        ] {
+            assert_eq!(text(roles.get(role)), Some(model), "{role}");
+        }
+        assert_eq!(roles.get("nativeOnly"), Some(&Value::Null));
         let task = mapping(overlay, "task").unwrap();
         let expected = parsed(r#"["native-agent", "storm-agent"]"#);
         assert_eq!(task.get("disabledAgents"), Some(&expected));
@@ -537,21 +689,41 @@ mod tests {
         let overlay = super::super::yaml::parse_bytes(&overlay).unwrap();
         let overlay = as_mapping(&overlay).unwrap();
         assert!(!overlay.contains_key("enabledModels"));
-        assert!(!overlay.contains_key("modelRoles"));
+        let roles = mapping(overlay, "modelRoles").unwrap();
+        assert_eq!(roles.keys().count(), 2, "only web and dictation are set");
+        let blocked = sequence(overlay.get("disabledProviders")).unwrap();
+        assert!(blocked.contains(&Value::String("zenmux".into())));
+        assert!(!blocked.contains(&Value::String("anthropic".into())));
     }
 
     #[test]
-    fn requests_native_restrictions_for_catalog_exclusions() {
-        let profile = parsed(
-            "theme: dusk\nproviders: openai\nmodels: {default: openai/model}\nomp: {task: {disabledAgents: []}}\n",
-        );
-        let inputs = Inputs {
-            available_providers: ["anthropic".to_owned(), "openai".to_owned()].into(),
-            ..Inputs::default()
-        };
-        assert!(needs_native_disabled_providers(&profile, &inputs).unwrap());
+    fn leftover_roles_and_empty_custom_scopes_invite_nobody() {
+        let leftover = parsed("providers: claude\nmodels: {default: anthropic/x, old: kilo/y}\n");
+        assert!(catalog_block(as_mapping(&leftover).unwrap()).contains(&"kilo".into()));
+        let chosen = parsed("providers: custom\nmodels: {default: kilo/y}\n");
+        assert!(!catalog_block(as_mapping(&chosen).unwrap()).contains(&"kilo".into()));
+        let empty = parsed("providers: custom\nmodels: {dictation: local/whisper-base}\n");
+        let empty = as_mapping(&empty).unwrap();
+        let (selected, blocked) =
+            blocked_providers(empty, mapping(empty, "models").unwrap()).unwrap();
+        assert_eq!(selected, Some(Vec::new()));
+        assert_eq!(blocked.len(), PROVIDERS.len());
+    }
 
-        let all_providers = parsed("theme: dusk\nproviders: all\nmodels: {}\nomp: {}\n");
-        assert!(!needs_native_disabled_providers(&all_providers, &inputs).unwrap());
+    #[test]
+    fn custom_scope_allows_only_named_providers_and_search_engines() {
+        let profile = parsed(
+            "theme: dusk\nproviders: custom\nmodels: {default: mistral/large, dictation: local/whisper-base}\nweb: {search: [brave, kagi], sites: any}\nomp: {}\n",
+        );
+        let [overlay, _, _] = artifacts(&profile, &Inputs::default()).unwrap();
+        let overlay = super::super::yaml::parse_bytes(&overlay).unwrap();
+        let overlay = as_mapping(&overlay).unwrap();
+        assert_eq!(overlay.get("enabledModels"), Some(&parsed("[mistral/*]")));
+        let blocked = sequence(overlay.get("disabledProviders")).unwrap();
+        assert!(!blocked.contains(&Value::String("mistral".into())));
+        assert!(blocked.contains(&Value::String("anthropic".into())));
+        let roles = mapping(overlay, "modelRoles").unwrap();
+        assert_eq!(text(roles.get("web")), Some("web/brave,web/kagi"));
+        assert_eq!(text(roles.get("dictation")), Some("local/whisper-base"));
     }
 }

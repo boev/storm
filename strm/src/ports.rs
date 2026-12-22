@@ -152,6 +152,8 @@ pub(crate) enum PickupAge {
 pub(crate) trait BoardHost {
     fn lock(&self) -> io::Result<Box<dyn SettingsLock>>;
     fn hand_pickup_holder(&self) -> Option<PickupHolder>;
+    /// Identifies the exclusion domain of `lock`, which other machines cannot see.
+    fn machine(&self) -> u32;
     fn cancelled(&self) -> bool {
         false
     }

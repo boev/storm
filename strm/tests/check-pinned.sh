@@ -25,7 +25,8 @@ unset STRM_BOARD_SANDBOX
 driver=(cargo test --locked --offline --test cli --)
 if [[ $# == 2 ]]; then driver=("$2"); fi
 tests=$("${driver[@]}" --list pinned_omp_)
-for journey in launch::pinned_omp_first_chat launch::pinned_omp_provider_matrix \
+for journey in launch::pinned_omp_first_chat launch::pinned_omp_contacts_only_the_chosen_provider \
+  launch::pinned_omp_provider_matrix \
   launch::pinned_omp_manual_mcp_allowlist launch::pinned_omp_card_mcp_allowlist \
   launch::pinned_omp_starts_no_servers_for_empty_intersection \
   launch::pinned_omp_blocks_project_mcp_without_shared_bindings \

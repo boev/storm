@@ -50,8 +50,6 @@ fn parse(arguments: Vec<OsString>) -> Command {
         [command, focus] if command == "__auto" => {
             Command::AutoSession(focus.to_string_lossy().into_owned())
         }
-        [command, flag] if command == "__dictate" && flag == "--voice-chat" => Command::Dictate,
-        [command] if command == "--internal-dictate-decode" => Command::DictateDecode,
         [command, rest @ ..] if command == "install" => install_args(rest, None),
         [command, rest @ ..] if command == "__install-archive" => match rest {
             [version, sha, path, flags @ ..] => match (version.to_str(), sha.to_str()) {

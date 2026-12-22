@@ -40,7 +40,7 @@ uname -m
 getconf LONG_BIT
 ```
 
-Look for **`aarch64` and `64`**. A 64-bit kernel can still run a 32-bit OS. If you see `armv7l` or `32`, use a 64-bit OS on a compatible Pi. The ARM64 build runs in GitHub CI, but has not been tested on a physical Pi. The optional voice feature is x86-64 only.
+Look for **`aarch64` and `64`**. A 64-bit kernel can still run a 32-bit OS. If you see `armv7l` or `32`, use a 64-bit OS on a compatible Pi. The ARM64 build runs in GitHub CI, but has not been tested on a physical Pi.
 
 </details>
 
@@ -149,38 +149,36 @@ In **Humanless** mode, Storm can explore alternatives, review its work and repea
 </details>
 
 <details>
-<summary><strong>Storm Voice</strong> · Linux x86-64 · 2.0.9 or newer</summary>
+<summary><strong>What Storm may use</strong> · Models, web and skills</summary>
 
-**Check `strm --version` first.** The shared voice pack, Voice settings and editable F8 drafts require 2.0.9 or newer. Earlier builds support hands-free chat only.
+Storm uses what you name and blocks the rest. Set these in **Config** or `storm.yml`.
 
-Open **Config → Voice settings**. Choose **Large v3 Turbo** or the smaller **Base** model, a transcription language and the default microphone or a PipeWire node name. Restart the chat after saving changes.
+| Setting | Values | Effect |
+| :--- | :--- | :--- |
+| `providers` | `claude`, `openai`, `both`, `custom`, `all` | `custom` allows only providers named under `models`, and nothing if you name none. `all` allows the ones you sign in to. Open catalogs, local servers and cloud keys found on the computer stay off until a model role names them. |
+| `web.search` | `provider`, `off`, `[brave, kagi]` | `provider` uses your model provider's own search. A list uses exactly those engines, in order. |
+| `web.sites` | `any`, `[docs.rs, github.com]` | A list also covers subdomains. This computer (`localhost`) is always allowed. |
+| `omp.skills.includeSkills` | `[strm-setup]` | Empty loads every installed skill. |
 
-Storm checks for compatible OpenWhispr files first. If anything is missing, review the download size and confirm **Install verified voice pack**. Storm downloads only missing components: the [whisper.cpp engine](https://github.com/OpenWhispr/whisper.cpp/releases/tag/0.0.8) and [multilingual Whisper weights](https://huggingface.co/ggerganov/whisper.cpp). Storm checks file sizes and SHA-256 digests before use. A fresh download is about 172 MB for Base or 1.65 GB for Large v3 Turbo.
+Helper jobs such as titles and summaries use your `smol` model, or `default`. Set at least one of them, otherwise OMP picks from the providers you allow. Free models are not offered in setup.
 
-**F8 · Dictate** stays with your existing app by default. To dictate in Storm, release any global F8 binding yourself and select **Storm offline draft**. Press F8 in the chat, wait for **Listening**, speak once and pause. Storm inserts an editable draft at the cursor. Press F8 again to cancel before insertion. Only you submit the draft.
+`web.sites` checks the addresses an agent asks a tool to open. A program can still build an address by itself, and a provider's search reads pages on its own servers. It is not a firewall.
 
-**F9 · Hey Storm** starts off. Press F9 and confirm, or type `/heystorm on` in the chat you want. Saying the wake phrase alone cannot turn on the microphone. Only one Storm chat per Linux user can listen. Activating a second chat stops the first before the second starts. Changing terminal focus alone does not move the microphone.
+OMP's sharing, live streaming, tool reports, telemetry and image uploads are locked off. At startup OMP still downloads its public model list from `catalog.stencil.so` and checks a version number at `registry.npmjs.org`. Neither request contains your prompts. The list is how a new model becomes available between OMP releases.
 
-Wait for **Ready**, then say **“Hey Storm, what is two plus two? Radio over.”** Pause and say **“Hey Storm, add one. Radio over.”** F9 or `/heystorm off` stops listening. So do Ctrl+C, Ctrl+Z, switching sessions, closing the chat and entering `/auto`. Auto never listens. Returning to the chat does not restart the mic.
+</details>
 
-In **Config**, search for `voice.` and type your own `voice.wake` and `voice.close` phrases. Defaults: **Hey Storm** and **Radio over**. Use letters and digits with single spaces, up to 64 characters each. Avoid common words and overlapping phrases. Relaunch the chat to use changes. `/heystorm` shows the active pair. Say **“cancel”** on its own or immediately before the closing phrase to discard a message.
+<details>
+<summary><strong>Dictation</strong> · Speech stays on this computer</summary>
 
-Whisper transcribes locally on the CPU, without GPU access. **Only the completed message text goes to the current chat’s model, which may be a cloud provider.** It is a normal user turn with the same history and tools as typed messages. If the agent is busy, the message queues as a follow-up. No clipboard, editor focus or Enter required. Anyone near the mic can speak the wake and closing phrases.
-
-While listening, the default **Hey Storm** also accepts similar transcriptions such as “Haystorm” and “Hey Store”. This can wake it accidentally. Choose a different wake phrase for exact words. The closing phrase always requires the configured words.
-
-The mic line above the editor is steady when ready and moves with speech. **Transcribing** runs locally. **Sending** hands text to this chat. **Submitted** means the handoff is still pending; **Sent** or **Queued** means the chat accepted it. F9 stops the mic and removes the line.
-
-Pauses and “over” alone do not send. Say “cancel” separately to discard an open message. After a pause of at least 0.8 seconds, a fresh “Hey Storm” replaces any unfinished message. Pause at least once every 30 seconds. **30 seconds of silence** discards unfinished speech and turns the mic off until you activate it again. `/heystorm` shows status and the message count. An assistant request to start requires confirmation.
-
-Both modes require Linux x86-64, Bubblewrap, `setpriv` and PipeWire `pw-record`. Installation also uses `curl`. Storm’s F8 and F9 share one local voice pack and cannot listen at the same time. F8 never takes the mic from another chat.
+Turn on **Dictation** in Config, or run `strm config set omp.stt.enabled true`. Restart the chat, hold **Space**, speak and release. The first use downloads a speech model of about 800 MB for 25 European languages. For a smaller one, set `models.dictation` to `local/whisper-base`. Storm refuses cloud speech models. The text goes to your chat model once you send it.
 
 </details>
 
 <details>
 <summary><strong>Automatic notes publication</strong> · Opt in to Git pushes</summary>
 
-For automatic notes publication, set `note_folders` in `storm.yml` to relative folders at the Git checkout root (empty by default), for example `note_folders: [project-notes]`. When a session changes those folders, `strm ai` pulls with rebase and autostash, commits only those paths as `notes: YYYY-MM-DD`, and pushes; it never stages or commits other paths.
+For automatic notes publication, set `note_folders` in `storm.yml` to relative folders at the Git checkout root (empty by default), for example `note_folders: [project-notes]`. When a session changes those folders, `strm ai` commits only those paths as `notes: YYYY-MM-DD` and pushes. If the branch has other unpushed commits, or upstream conflicts, the notes stay committed locally and Storm says so. It never stages, commits or pushes your other work.
 
 </details>
 

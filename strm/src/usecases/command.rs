@@ -11,8 +11,6 @@ pub enum Command {
     LaunchUsage,
     VerifyResume,
     AutoSession(String),
-    Dictate,
-    DictateDecode,
     Install {
         archive: Option<super::install::Archive>,
         system_deps: bool,
@@ -123,9 +121,7 @@ pub fn run(
         | Command::LaunchHelp
         | Command::LaunchUsage
         | Command::VerifyResume
-        | Command::AutoSession(_)
-        | Command::Dictate
-        | Command::DictateDecode) => launch(command),
+        | Command::AutoSession(_)) => launch(command),
         command @ (Command::Install { .. }
         | Command::Update
         | Command::UpdateCheck

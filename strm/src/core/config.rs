@@ -4,7 +4,8 @@ use super::{
 };
 use std::{collections::BTreeSet, fmt, path::Path};
 
-const DEFAULTS: &str = concat!("version: 1
+const DEFAULTS: &str = concat!(
+    "version: 1
 models: {}
 providers: all
 claude_code_skills: false
@@ -14,14 +15,17 @@ workspace_commands: {}
 omp: {}
 board: {}
 review: {larger_work: {count: 2, focuses: [correctness, tests]}}
-update: {source: ", env!("STRM_REPOSITORY"), " · releases, on_start: auto, check: every_start}
+update: {source: ",
+    env!("STRM_REPOSITORY"),
+    " · releases, on_start: auto, check: every_start}
 theme: dusk
 view: compact
-voice: {wake: Hey Storm, close: Radio over, model: large-v3-turbo, language: en, microphone: default, f8: external}
+web: {search: provider, sites: any}
 setup: {}
 workspaces: {}
 packs: []
-note_folders: []");
+note_folders: []"
+);
 const OMP_DEFAULTS: &str = include_str!("../../../controller/defaults.yml");
 const POLICY: &str = include_str!("../../../controller/policy.json");
 
@@ -33,9 +37,13 @@ pub(crate) const OMP_FEATURES: &[(&str, &str, bool)] = &[
     ("omp.magicKeywords.enabled", "Treat special words as extra instructions.", true),
     ("omp.recap.enabled", "Request a model summary after idle time.", true),
     ("omp.speech.enabled", "Read replies aloud.", true),
+    ("omp.stt.enabled", "Hold Space to dictate. Runs on this computer; the first use downloads about 800 MB.", true),
     ("omp.providers.cacheWarming", "Refresh cached prompts with extra requests: off, streaming or idle.", true),
     ("omp.retry.modelFallback", "Switch models on errors using omp.retry.fallbackChains.", true),
 ];
+
+const VOICE_MOVED: &str =
+    "Storm voice was removed. Set omp.stt.enabled to true, restart the chat and hold Space to dictate";
 
 #[derive(Debug)]
 pub enum ConfigError {
@@ -123,6 +131,7 @@ pub(crate) fn validate_profile(profile: &Mapping, home: &Path) -> Result<(), Con
 pub(crate) fn prepare_write(profile: &mut Mapping, home: &Path) -> Result<(), ConfigError> {
     let normalized = validate_standalone(profile, home, false)?;
     profile.remove("dictate");
+    profile.remove("voice");
     profile.remove("free_models");
     if let Some(source) =
         at(&normalized, "update.source").filter(|_| at(profile, "update.source").is_some())
@@ -170,8 +179,8 @@ pub(crate) fn check_set(key: &str, value: &Value, workspace: bool) -> Result<(),
             "Choose providers explicitly; price cannot establish locality",
         ));
     }
-    if key == "dictate" {
-        return Err(invalid("Use /heystorm on or off in the current chat"));
+    if key == "dictate" || key.split('.').next() == Some("voice") {
+        return Err(invalid(VOICE_MOVED));
     }
     if key == "omp.modelRoles"
         || key.starts_with("omp.modelRoles.")
@@ -206,6 +215,37 @@ pub(crate) fn check_set(key: &str, value: &Value, workspace: bool) -> Result<(),
         }
     }
     check_unlocked(key)?;
+    let mut change = Mapping::default();
+    set_path(&mut change, key, value.clone());
+    check_policy(&Mapping::default(), &change)
+}
+
+/// Refuse new values that policy would replace. Untouched old ones may stay in the file.
+pub(crate) fn check_policy(before: &Mapping, after: &Mapping) -> Result<(), ConfigError> {
+    let locks = bundled(POLICY)?;
+    let changed = |path: &str| at(after, path).filter(|value| at(before, path) != Some(*value));
+    for (locked, expected, reason) in locks_iter(&locks)? {
+        if changed(&format!("omp.{locked}")).is_some_and(|value| value != expected) {
+            return Err(invalid(format!("omp.{locked} is locked: {reason}")));
+        }
+    }
+    for path in ["models.dictation", "omp.modelRoles.dictation"] {
+        if changed(path).is_some_and(|model| !local_speech(model)) {
+            return Err(invalid(
+                "models.dictation must be one local/ model; speech never leaves this computer",
+            ));
+        }
+    }
+    let empty = Mapping::default();
+    let spaces = |profile| mapping(profile, "workspaces").unwrap_or(&empty);
+    for (root, value) in spaces(after).iter() {
+        if let Some(after) = map(value) {
+            check_policy(
+                spaces(before).get(root).and_then(map).unwrap_or(&empty),
+                after,
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -236,8 +276,7 @@ fn check_unlocked(key: &str) -> Result<(), ConfigError> {
 fn check_workspace_key(key: &str) -> Result<(), ConfigError> {
     const USER_ONLY: &[&str] = &[
         "claude_code_skills",
-        "dictate",
-        "voice",
+        "web",
         "board",
         "update",
         "theme",
@@ -546,8 +585,7 @@ fn explanation(
 fn check_workspace(profile: &Mapping) -> Result<(), ConfigError> {
     for key in [
         "claude_code_skills",
-        "dictate",
-        "voice",
+        "web",
         "board",
         "update",
         "theme",
@@ -595,10 +633,9 @@ fn validate(mut raw: Mapping, context: &Context<'_>) -> Result<Mapping, ConfigEr
     if matches!(raw.get("free_models"), Some(Value::Bool(_))) {
         raw.remove("free_models");
     }
-    // Retired draft defaults never authorize background recording or chat delivery.
-    if choice(&raw, "dictate", &["off", "on", "always"]) {
-        raw.remove("dictate");
-    }
+    // Storm's own voice was replaced by OMP dictation. Old settings must not stop a chat.
+    raw.remove("dictate");
+    raw.remove("voice");
     let extra: BTreeSet<_> = raw
         .keys()
         .filter(|key| {
@@ -612,6 +649,7 @@ fn validate(mut raw: Mapping, context: &Context<'_>) -> Result<Mapping, ConfigEr
         )));
     }
     canonicalize_roles(&mut raw);
+    yield_to_policy(&mut raw, context.locks)?;
     let mut result = merge(context.defaults.clone(), raw.clone());
     normalize_update(&mut result, mapping(&raw, "update"), context.home)?;
     checks::preferences(&result)?;
@@ -621,6 +659,38 @@ fn validate(mut raw: Mapping, context: &Context<'_>) -> Result<Mapping, ConfigEr
     checks::review(result.get("review"))?;
     validate_omp(&result, context.locks)?;
     Ok(result)
+}
+
+/// A value saved before a release locked it must not stop a chat, so policy replaces it.
+fn yield_to_policy(profile: &mut Mapping, locks: &Mapping) -> Result<(), ConfigError> {
+    for (key, locked, _) in locks_iter(locks)? {
+        let path = format!("omp.{key}");
+        if at(profile, &path).is_some_and(|saved| saved != locked) {
+            remove_path(profile, &path);
+        }
+    }
+    if at(profile, "models.dictation").is_some_and(|model| !local_speech(model)) {
+        remove_path(profile, "models.dictation");
+    }
+    if let Some(workspaces) = mapping(profile, "workspaces").cloned() {
+        let mut updated = Mapping::default();
+        for (root, value) in workspaces.into_entries() {
+            let value = match value {
+                Value::Mapping(mut workspace) => {
+                    yield_to_policy(&mut workspace, locks)?;
+                    Value::Mapping(workspace)
+                }
+                other => other,
+            };
+            updated.insert(root, value);
+        }
+        profile.insert("workspaces".into(), Value::Mapping(updated));
+    }
+    Ok(())
+}
+
+fn local_speech(model: &Value) -> bool {
+    text(Some(model)).is_some_and(|model| model.starts_with("local/") && !model.contains(','))
 }
 
 fn validate_omp(profile: &Mapping, locks: &Mapping) -> Result<(), ConfigError> {
@@ -695,7 +765,7 @@ fn normalize_update(
 
 fn validate_workspaces(result: &Mapping, context: &Context<'_>) -> Result<(), ConfigError> {
     const USER_ONLY: &str =
-        "claude_code_skills dictate voice board update theme view setup workspaces packs note_folders";
+        "claude_code_skills web board update theme view setup workspaces packs note_folders";
     let message = "workspaces must map absolute paths to workspace settings";
     for (path, value) in section(result, "workspaces")
         .map_err(|_| invalid(message))?
@@ -829,6 +899,16 @@ fn merge(mut base: Mapping, overlay: Mapping) -> Mapping {
     base
 }
 
+/// Locked OMP policy beneath a configuration Storm builds itself.
+pub(crate) fn with_policy(config: Mapping) -> Result<Mapping, ConfigError> {
+    let locks = bundled(POLICY)?;
+    let mut base = Mapping::default();
+    for (key, value, _) in locks_iter(&locks)? {
+        set_path(&mut base, key, value.clone());
+    }
+    Ok(merge(base, config))
+}
+
 pub(crate) fn omp_features(profile: &Value) -> Mapping {
     OMP_FEATURES
         .iter()
@@ -959,60 +1039,77 @@ mod tests {
     use super::*;
 
     #[test]
-    fn voice_phrases_are_user_only_and_independently_configurable() {
+    fn retired_voice_settings_never_stop_a_chat() {
         let home = Path::new("/tmp/storm-home");
         let root = Path::new("/tmp/workspace");
-        let profile = effective(b"voice: {wake: Hello Atlas}", home, root).unwrap();
-        let voice = section(map(&profile).unwrap(), "voice").unwrap();
-        assert_eq!(text(voice.get("wake")), Some("Hello Atlas"));
-        assert_eq!(text(voice.get("close")), Some("Radio over"));
-        for input in [
-            "voice: {wake: ''}",
-            "voice: {wake: Alpha, close: ALPHA}",
-            "voice: {wake: Hello, close: say Hello now}",
-            "voice: {close: cancel}",
-            "voice: {wake: Cancel now}",
-            "voice: {close: Hey}",
-            "voice: {close: HeyStorm}",
-            "voice: {close: Radio hey}",
-            "voice: {close: 'two  spaces'}",
-            "voice: {wake: 'this phrase is longer than sixty four characters and must not be accepted'}",
-            "voice: {close: 'over!'}",
-            "voice: {close: false}",
-            "voice: {enable: true}",
-            "voice: {model: /tmp/model.bin}",
-            "voice: {language: '--help'}",
-            "voice: {microphone: '--target=other'}",
-            "voice: {microphone: 'device name'}",
-            "voice: {f8: always}",
-            "workspaces: {'/tmp/workspace': {voice: {f8: storm}}}",
-            "workspaces: {'/tmp/workspace': {voice: {wake: Hello}}}",
-        ] {
-            assert!(effective(input.as_bytes(), home, root).is_err(), "{input}");
+        for input in ["dictate: always", "voice: {wake: Hello, f8: storm}"] {
+            let effective = effective(input.as_bytes(), home, root).unwrap();
+            let effective = map(&effective).unwrap();
+            assert!(!effective.contains_key("dictate") && !effective.contains_key("voice"));
         }
-        assert!(check_workspace_key("voice.close").is_err());
+        for key in ["dictate", "voice", "voice.wake"] {
+            assert!(check_set(key, &Value::Bool(true), false).is_err());
+        }
     }
 
     #[test]
-    fn old_draft_preferences_do_not_enable_voice() {
+    fn web_access_and_dictation_accept_only_explicit_choices() {
         let home = Path::new("/tmp/storm-home");
         let root = Path::new("/tmp/workspace");
-        for value in ["off", "on", "always"] {
-            let input = format!("version: 1\ndictate: {value}\n");
-            let effective = effective(input.as_bytes(), home, root).unwrap();
-            assert!(!map(&effective).unwrap().contains_key("dictate"));
+        for (input, valid) in [
+            ("web: {search: off}", true),
+            ("web: {search: [brave, kagi]}", true),
+            ("web: {search: []}", false),
+            ("web: {search: google.com}", false),
+            ("web: {sites: []}", true),
+            ("web: {sites: [docs.rs, github.com]}", true),
+            ("web: {sites: ['https://docs.rs/']}", false),
+            ("web: {sites: ['*.rs']}", false),
+            ("web: {engines: [brave]}", false),
+            ("workspaces: {'/tmp/workspace': {web: {sites: any}}}", false),
+        ] {
+            assert_eq!(
+                effective(input.as_bytes(), home, root).is_ok(),
+                valid,
+                "{input}"
+            );
         }
-        for value in ["false", "sometimes", "OFF"] {
-            let input = format!("version: 1\ndictate: {value}\n");
-            assert!(effective(input.as_bytes(), home, root).is_err());
-        }
-        let workspace = format!(
-            "version: 1\nworkspaces:\n  '{}': {{dictate: on}}\n",
-            root.display()
+    }
+
+    #[test]
+    fn settings_saved_before_a_lock_yield_but_new_ones_are_refused() {
+        let home = Path::new("/tmp/storm-home");
+        let root = Path::new("/tmp/workspace");
+        let saved = b"omp:\n  share: {serverUrl: 'https://share.example/s'}\n  modelRoles: {dictation: openai/gpt-4o-transcribe}\nworkspaces: {'/tmp/workspace': {omp: {dev: {autoqa: true}}}}";
+        let effective = effective(saved, home, root).unwrap();
+        let effective = map(&effective).unwrap();
+        assert_eq!(at(effective, "omp.dev.autoqa"), Some(&Value::Bool(false)));
+        assert_eq!(
+            text(at(effective, "omp.share.serverUrl")),
+            Some("https://127.0.0.1:9/s")
         );
-        assert!(effective(workspace.as_bytes(), home, root).is_err());
-        assert!(check_workspace_key("dictate").is_err());
-        assert!(check_workspace_unset("dictate").is_err());
+        assert!(at(effective, "models.dictation").is_none());
+        for (key, value) in [
+            ("omp.dev", "{autoqa: true}"),
+            ("omp", "{share: {serverUrl: x}}"),
+            ("models", "{dictation: openai/gpt-4o-transcribe}"),
+            ("models.dictation", "local/whisper-base,openai/x"),
+        ] {
+            let value = parse_config_flow(value).unwrap_or_else(|_| Value::String(value.into()));
+            assert!(check_set(key, &value, false).is_err(), "{key}");
+        }
+        let local = Value::String("local/whisper-base".into());
+        assert!(check_set("models.dictation", &local, false).is_ok());
+
+        let saved = parse_profile(saved).unwrap();
+        assert!(check_policy(&saved, &saved).is_ok());
+        for path in ["omp.share.serverUrl", "omp.dev.autoqa", "models.dictation"] {
+            let mut edited = saved.clone();
+            set_path(&mut edited, path, Value::String("openai/new".into()));
+            assert!(check_policy(&saved, &edited).is_err(), "{path}");
+        }
+        let edited = b"workspaces: {'/tmp/other': {omp: {dev: {autoqa: true}}}}";
+        assert!(check_policy(&saved, &parse_profile(edited).unwrap()).is_err());
     }
 
     #[test]

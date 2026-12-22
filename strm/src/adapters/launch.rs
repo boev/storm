@@ -5,7 +5,7 @@ use std::{
     io::{self, Read},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 use sha2::{Digest, Sha256};
@@ -235,8 +235,10 @@ impl Tools {
             .env("STORM_AGENT", "1")
             .env("OMP_SKIP_SETUP", "1")
             .env("STORM_THEME", &synced.theme_overlay)
-            .env_remove("STORM_DICTATE")
-            .env_remove("STORM_VOICE_MODE")
+            // These would override the locked reporting settings.
+            .env_remove("PI_AUTO_QA")
+            .env_remove("PI_AUTO_QA_PUSH")
+            .env_remove("PI_AUTO_QA_PUSH_URL")
             .env(
                 "STORM_RUNNING_VERSION",
                 crate::core::version::current_version(),
@@ -250,18 +252,19 @@ impl Tools {
                 "STORM_DEFAULT_MODE",
                 setting(settings, &["setup", "mode"]).unwrap_or("normal"),
             );
-        for (variable, key) in [
-            ("STORM_VOICE_WAKE", "wake"),
-            ("STORM_VOICE_CLOSE", "close"),
-            ("STORM_VOICE_MODEL", "model"),
-            ("STORM_VOICE_LANGUAGE", "language"),
-            ("STORM_VOICE_MICROPHONE", "microphone"),
-            ("STORM_VOICE_F8", "f8"),
-        ] {
-            command.env(
-                variable,
-                setting(settings, &["voice", key]).unwrap_or_default(),
-            );
+        // Named sites reach the extension; `any` leaves it out.
+        command.env_remove("STORM_WEB_SITES");
+        if let Some(Value::Sequence(sites)) =
+            field(settings, "web").and_then(|web| field(web, "sites"))
+        {
+            let sites: Vec<_> = sites
+                .iter()
+                .filter_map(|site| match site {
+                    Value::String(site) => Some(site.as_str()),
+                    _ => None,
+                })
+                .collect();
+            command.env("STORM_WEB_SITES", sites.join(","));
         }
         for name in [
             "PI_CONFIG_FILES",
@@ -338,13 +341,7 @@ impl Tools {
         if configured.is_empty() {
             return Vec::new();
         }
-        let output = Command::new(&self.omp)
-            .args(["models", "--json", "--no-extensions"])
-            .current_dir(home)
-            .env("OMP_SKIP_SETUP", "1")
-            .env("PI_CONFIG_FILES", "")
-            .stdin(Stdio::null())
-            .output();
+        let output = omp::list_models(&self.omp, home, false, Some(settings));
         let Some(catalog) = output
             .ok()
             .filter(|output| output.status.success())

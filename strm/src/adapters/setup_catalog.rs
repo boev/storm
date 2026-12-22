@@ -6,22 +6,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     path::Path,
-    process::{Command, Stdio},
 };
 
 fn catalog(omp: &Path, home: &Path, all: bool) -> io::Result<Value> {
-    let mut command = Command::new(omp);
-    command.args(["models", "--json", "--no-extensions"]);
-    if all {
-        command.args(["--kind", "all"]);
-    }
-    let output = command
-        .current_dir(home)
-        .env("HOME", home)
-        .env("OMP_SKIP_SETUP", "1")
-        .env("PI_CONFIG_FILES", "")
-        .stdin(Stdio::null())
-        .output()
+    let output = super::omp::list_models(omp, home, all, None)
         .map_err(|_| catalog_error("Could not run OMP model catalog"))?;
     if !output.status.success() {
         return Err(catalog_error("OMP model catalog request failed"));
@@ -53,6 +41,10 @@ pub(crate) fn snapshot(omp: &Path, home: &Path) -> io::Result<Value> {
     let mut providers = BTreeSet::new();
     for row in rows {
         let Some(row) = as_mapping(row) else { continue };
+        // OMP also lists search engines, speech, image and tiny helper models.
+        if text(row.get("kind")).is_some_and(|kind| kind != "chat") {
+            continue;
+        }
         let (Some(provider_raw), Some(selector)) =
             (text(row.get("provider")), text(row.get("selector")))
         else {
@@ -68,6 +60,9 @@ pub(crate) fn snapshot(omp: &Path, home: &Path) -> io::Result<Value> {
             continue;
         }
         let provider = provider_raw.to_ascii_lowercase();
+        if giveaway(&provider, selector, row) {
+            continue;
+        }
         providers.insert(provider.clone());
         models.push(model_view(&provider, selector, row));
     }
@@ -88,7 +83,6 @@ pub(crate) fn snapshot(omp: &Path, home: &Path) -> io::Result<Value> {
     let provider_views = providers
         .into_iter()
         .map(|provider| {
-            let local = local_candidate(&provider);
             let authenticated = signed_in.contains(&provider);
             let label = match provider.as_str() {
                 "openai-codex" => "ChatGPT".to_owned(),
@@ -109,13 +103,7 @@ pub(crate) fn snapshot(omp: &Path, home: &Path) -> io::Result<Value> {
                 (
                     "auth_status",
                     Value::String(
-                        if local {
-                            if authenticated {
-                                "endpoint unverified"
-                            } else {
-                                "unknown"
-                            }
-                        } else if authenticated {
+                        if authenticated {
                             "signed in"
                         } else {
                             "not signed in"
@@ -124,14 +112,7 @@ pub(crate) fn snapshot(omp: &Path, home: &Path) -> io::Result<Value> {
                     ),
                 ),
                 ("auth_source", Value::String("OMP model catalog".into())),
-                (
-                    "credentials_available",
-                    if local {
-                        Value::Null
-                    } else {
-                        Value::Bool(authenticated)
-                    },
-                ),
+                ("credentials_available", Value::Bool(authenticated)),
                 (
                     "model_count",
                     Value::Integer(
@@ -223,19 +204,14 @@ fn model_view(provider: &str, selector: &str, row: &Mapping) -> Value {
     .map(str::to_ascii_lowercase);
     let context = context_tokens(row);
     let capabilities = capability_values(row);
-    // The pinned catalog does not expose the effective endpoint or upstream routing.
-    let family = if local_candidate(provider) {
-        "local-candidate".into()
-    } else {
-        reported_family
-            .as_deref()
-            .and_then(family_for)
-            .or_else(|| family_for(provider))
-            .unwrap_or_else(|| "unclassified".into())
-    };
+    let family = reported_family
+        .as_deref()
+        .and_then(family_for)
+        .or_else(|| family_for(provider))
+        .unwrap_or_else(|| "unclassified".into());
     let size = size_class(context);
     let (traits, fit, classification) = role_fit(&family, size, &capabilities);
-    let cost_class = cost_class(provider, reported_cost_class.as_deref(), &cost);
+    let cost_class = cost_class(reported_cost_class.as_deref(), &cost);
     mapping([
         ("provider", Value::String(provider.into())),
         ("selector", Value::String(selector.into())),
@@ -368,8 +344,22 @@ fn grade(value: Option<f64>) -> &'static str {
     }
 }
 
-fn local_candidate(provider: &str) -> bool {
-    matches!(provider, "ollama" | "lmstudio" | "local")
+/// Free tiers are often paid for with prompts, and OMP cannot say where a local server
+/// forwards them. Both stay usable by name in storm.yml, never on offer.
+fn giveaway(provider: &str, selector: &str, row: &Mapping) -> bool {
+    matches!(
+        provider,
+        "ollama" | "lm-studio" | "llama.cpp" | "vllm" | "litellm" | "local"
+    ) || text(row.get("costClass").or_else(|| row.get("cost_class")))
+        .is_some_and(|class| class.eq_ignore_ascii_case("free"))
+        || (row
+            .get("pricingStatus")
+            .is_some_and(|status| text(Some(status)) != Some("unknown"))
+            && cost_class(None, &cost_values(row.get("cost"))) == "free")
+        || selector
+            .to_ascii_lowercase()
+            .split(['/', ':', '-', '.'])
+            .any(|part| part == "free")
 }
 
 fn family_for(provider: &str) -> Option<String> {
@@ -392,10 +382,7 @@ fn size_class(context: Option<u64>) -> Option<(usize, &'static str)> {
     })
 }
 
-fn cost_class(provider: &str, reported: Option<&str>, cost: &Mapping) -> String {
-    if local_candidate(provider) {
-        return "unknown".into();
-    }
+fn cost_class(reported: Option<&str>, cost: &Mapping) -> String {
     if let Some(reported) = reported {
         return reported.into();
     }

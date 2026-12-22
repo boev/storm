@@ -26,9 +26,7 @@ case "$1" in
  models) if [ -n "$FIXTURE_MODELS" ]; then printf '%s\n' "$FIXTURE_MODELS"; else printf '{"models":[]}\n'; fi;;
  session) printf '{"held":[],"unknown":[]}\n';;
  --cwd)
-  printf 'pid=%s\ncwd=%s\nresuming=%s\ndictate=%s\nrunning_version=%s\nrunning_omp=%s\n' "$$" "$PWD" "$STORM_RESUMING" "$STORM_DICTATE" "$STORM_RUNNING_VERSION" "$STORM_RUNNING_OMP"
-  printf 'voice=%s/%s\n' "$STORM_VOICE_WAKE" "$STORM_VOICE_CLOSE"
-  printf 'input=%s/%s/%s/%s/%s\n' "$STORM_VOICE_MODEL" "$STORM_VOICE_LANGUAGE" "$STORM_VOICE_MICROPHONE" "$STORM_VOICE_F8" "$STORM_VOICE_MODE"
+  printf 'pid=%s\ncwd=%s\nresuming=%s\nsites=%s\nrunning_version=%s\nrunning_omp=%s\n' "$$" "$PWD" "$STORM_RESUMING" "$STORM_WEB_SITES" "$STORM_RUNNING_VERSION" "$STORM_RUNNING_OMP"
   [ -z "$STORM_RESUME_GUARD" ] || printf '%s' "$STORM_RESUME_GUARD" | "$STRM_RESUME_VERIFY_BIN" __verify-resume || exit 6
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -140,7 +138,8 @@ fn fresh_launch_replaces_rust_and_uses_the_reconciled_overlay() -> io::Result<()
         r#"version: 1
 update: {on_start: off}
 dictate: always
-voice: {wake: Hello Atlas, close: End message, model: base, language: bg, microphone: alsa_input.usb-1, f8: storm}
+voice: {wake: Hello Atlas, f8: storm}
+web: {sites: [docs.rs, github.com]}
 "#,
     )?;
     install_fixture(&home)?;
@@ -152,10 +151,7 @@ voice: {wake: Hello Atlas, close: End message, model: base, language: bg, microp
         .to_owned();
     let child = fixture_command(selected_binary(), &home)
         .current_dir(&project)
-        .env("STORM_DICTATE", "always")
-        .env("STORM_VOICE_CLOSE", "untrusted")
-        .env("STORM_VOICE_MODE", "draft")
-        .env("STORM_VOICE_MODEL", "untrusted")
+        .env("STORM_WEB_SITES", "untrusted.example")
         .args(["ai", "--new"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -170,7 +166,7 @@ voice: {wake: Hello Atlas, close: End message, model: base, language: bg, microp
     let lines = String::from_utf8_lossy(&output.stdout);
     assert!(
         lines.contains(&format!(
-            "pid={pid}\ncwd={}\nresuming=0\ndictate=\nrunning_version={}\nrunning_omp=19.4.8\nvoice=Hello Atlas/End message\ninput=base/bg/alsa_input.usb-1/storm/\noverlay\n",
+            "pid={pid}\ncwd={}\nresuming=0\nsites=docs.rs,github.com\nrunning_version={}\nrunning_omp=19.4.8\noverlay\n",
             project.display(),
             expected_version
         )),
@@ -216,11 +212,9 @@ fn fresh_launch_refuses_a_missing_omp_pin() -> io::Result<()> {
     Ok(())
 }
 
-#[test]
-fn notes_publish_only_configured_paths_and_serialize_concurrent_sessions() -> io::Result<()> {
+/// A clone of a bare origin with one tracked note, and an OMP that runs `$NOTES_EDIT`.
+fn notes_fixture() -> io::Result<TempHome> {
     let home = TempHome::new();
-    let project = home.path().join("notes");
-    fs::create_dir_all(&project)?;
     profile(
         &home,
         "version: 1\nupdate: {on_start: off}\nnote_folders: [.brain, current]\n",
@@ -231,99 +225,172 @@ fn notes_publish_only_configured_paths_and_serialize_concurrent_sessions() -> io
 case "$1" in
  config) printf '{"value":null}\n';;
  models) printf '{"models":[]}\n';;
- --cwd)
-  mkdir -p "$PWD/.brain" "$PWD/current" "$PWD/src"
-  printf '%s\n' "$NOTES_SESSION" > "$PWD/.brain/$NOTES_SESSION.md"
-  printf 'code\n' > "$PWD/src/code.rs"
-  sleep 0.05
-  ;;
+ --cwd) eval "$NOTES_EDIT";;
  *) exit 8;;
 esac
 "#,
     )?;
-    let tools = home.path().join("bin");
-    fs::create_dir_all(&tools)?;
-    executable(
-        &tools.join("git"),
-        r#"#!/bin/sh
-set -eu
-printf '%s\n' "$*" >> "$NOTES_LOG"
-case "$*" in
- *"rev-parse --show-toplevel"*) printf '%s\n' "$2" ;;
- *"status --porcelain --untracked-files=all"*)
-  if test -f "$NOTES_DIR/active"; then test "$(cat "$NOTES_DIR/active")" = "$NOTES_SESSION" || exit 81; fi
-  if test -f "$NOTES_DIR/dirty"; then printf ' M .brain/note.md\n'; fi
-  ;;
- *"pull --rebase"*) printf '%s\n' "$NOTES_SESSION" > "$NOTES_DIR/active"; sleep 0.4 ;;
- *"add -A --"*) test "$(cat "$NOTES_DIR/active")" = "$NOTES_SESSION" ;;
- *"commit --only"*) test "$(cat "$NOTES_DIR/active")" = "$NOTES_SESSION"; rm -f "$NOTES_DIR/dirty" ;;
- *" push"*) test "$(cat "$NOTES_DIR/active")" = "$NOTES_SESSION"; rm -f "$NOTES_DIR/active" ;;
- *) exit 90 ;;
-esac
-"#,
+    notes_shell(
+        &home,
+        "git init -q --bare -b main origin
+         for name in notes other; do
+           git clone -q origin $name 2>/dev/null
+           git -C $name config user.name fixture
+           git -C $name config user.email fixture@example.invalid
+         done
+         cd notes && git checkout -q -B main
+         mkdir current src && echo base > current/log.md && echo base > src/code.rs
+         git add . && git commit -qm base && git push -qu origin main
+         cd ../other && git pull -q origin main && git checkout -q -B main origin/main",
     )?;
-    let notes_dir = home.path().join("state/notes-test");
-    fs::create_dir_all(&notes_dir)?;
-    fs::write(notes_dir.join("dirty"), "changed")?;
-    let log = notes_dir.join("git.log");
-    let path = format!("{}:/usr/bin:/bin", tools.display());
-    let start = |session| {
-        let mut command = fixture_command(selected_binary(), &home);
-        command
-            .current_dir(&project)
-            .args(["ai", "--new"])
-            .env("PATH", &path)
-            .env("NOTES_DIR", &notes_dir)
-            .env("NOTES_LOG", &log)
-            .env("NOTES_SESSION", session);
-        command
-    };
-    let first = start("first").spawn()?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while !notes_dir.join("active").exists() {
-        if std::time::Instant::now() >= deadline {
-            return Err(io::Error::other("notes publication did not begin"));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
+    Ok(home)
+}
+
+fn notes_shell(home: &TempHome, script: &str) -> io::Result<String> {
+    let output = fixture_command("sh", home)
+        .current_dir(home.path())
+        .env("PATH", "/usr/bin:/bin")
+        .args(["-euc", script])
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{script}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn notes_session(home: &TempHome, edit: &str) -> std::process::Command {
+    let mut command = fixture_command(selected_binary(), home);
+    command
+        .current_dir(home.path().join("notes"))
+        .args(["ai", "--new"])
+        .env("PATH", "/usr/bin:/bin")
+        .env("NOTES_EDIT", edit)
+        .stderr(std::process::Stdio::piped());
+    command
+}
+
+#[test]
+fn notes_publish_only_configured_paths_from_concurrent_sessions() -> io::Result<()> {
+    let home = notes_fixture()?;
+    // Generate the launch overlay once; only publication is concurrent below.
+    assert!(notes_session(&home, ":").output()?.status.success());
+    // `.brain` does not exist here, and unrelated work stays uncommitted.
+    let first =
+        notes_session(&home, "echo code > src/code.rs; echo 1 > current/first.md").spawn()?;
+    let second = notes_session(&home, "echo 2 > current/second.md").spawn()?;
+    for session in [first, second] {
+        let output = session.wait_with_output()?;
+        assert!(output.status.success(), "{output:?}");
     }
-    let second = start("second").spawn()?;
-    let first = first.wait_with_output()?;
-    let second = second.wait_with_output()?;
-    assert!(
-        first.status.success(),
-        "{}",
-        String::from_utf8_lossy(&first.stderr)
+    assert_eq!(
+        notes_shell(&home, "git -C origin ls-tree -r --name-only main; git -C origin show main:src/code.rs; git -C notes status --short")?,
+        "current/first.md\ncurrent/log.md\ncurrent/second.md\nsrc/code.rs\nbase\n M src/code.rs\n"
     );
+    Ok(())
+}
+
+#[test]
+fn conflicting_notes_stay_committed_locally_without_a_stuck_rebase() -> io::Result<()> {
+    let home = notes_fixture()?;
+    notes_shell(
+        &home,
+        "cd other; echo upstream > current/log.md; git commit -qam upstream; git push -q",
+    )?;
+    let output = notes_session(&home, "echo local > current/log.md").output()?;
+    let error = String::from_utf8_lossy(&output.stderr);
     assert!(
-        second.status.success(),
-        "{}",
-        String::from_utf8_lossy(&second.stderr)
-    );
-    let calls = fs::read_to_string(log)?;
-    let commits = calls
-        .lines()
-        .filter(|line| line.contains(" commit --only "))
-        .collect::<Vec<_>>();
-    assert_eq!(commits.len(), 1, "{calls}");
-    assert!(
-        calls.contains("rebase.autoStash=true pull --rebase"),
-        "{calls}"
+        error.contains("committed locally but not pushed"),
+        "{error}"
     );
     assert_eq!(
-        calls.lines().filter(|line| line.contains(" push")).count(),
-        1,
-        "{calls}"
+        notes_shell(&home, "git -C origin show main:current/log.md; cd notes; git symbolic-ref --short HEAD; cat current/log.md; git status --short; git stash list")?,
+        "upstream\nmain\nlocal\n"
     );
-    for line in calls
-        .lines()
-        .filter(|line| line.contains(" add -A ") || line.contains(" commit --only "))
-    {
-        assert!(line.contains(" :(top,literal).brain"), "{line}");
-        assert!(line.contains(" :(top,literal)current"), "{line}");
-        assert!(!line.contains(" :(top,literal)src"), "{line}");
-    }
-    assert!(!notes_dir.join("active").exists());
-    assert_eq!(fs::read_to_string(project.join("src/code.rs"))?, "code\n");
+    Ok(())
+}
+
+#[test]
+fn notes_never_push_other_commits_and_retry_after_a_failed_push() -> io::Result<()> {
+    let home = notes_fixture()?;
+    notes_shell(
+        &home,
+        "cd notes; echo wip > src/code.rs; git commit -qam 'notes: a draft that is really code'",
+    )?;
+    let output = notes_session(&home, "echo local > current/log.md").output()?;
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("Not pushed: 1 other"), "{error}");
+    assert_eq!(
+        notes_shell(&home, "git -C origin log --format=%s main")?,
+        "base\n"
+    );
+
+    let home = notes_fixture()?;
+    notes_shell(
+        &home,
+        "cd notes; git commit -q --allow-empty -m 'private remark'
+         git config remote.origin.push refs/heads/side:refs/heads/side",
+    )?;
+    notes_session(&home, "echo local > current/log.md").output()?;
+    assert_eq!(
+        notes_shell(&home, "git -C origin log --format=%s main")?,
+        "base\n"
+    );
+
+    // A commit withdrawn from the remote stays withdrawn.
+    let home = notes_fixture()?;
+    notes_shell(
+        &home,
+        "cd notes; echo secret > src/code.rs; git commit -qam withdrawn; git push -q
+         cd ../other; git push -q --force origin HEAD:main",
+    )?;
+    notes_session(&home, "echo local > current/log.md").output()?;
+    assert_eq!(
+        notes_shell(&home, "git -C origin log --format=%s main")?,
+        "base\n"
+    );
+
+    // A dirty tree and permissive Git settings must not widen what is stashed or pushed.
+    let home = notes_fixture()?;
+    notes_shell(
+        &home,
+        "cd other; echo upstream > src/code.rs; git commit -qam upstream; git push -q
+         cd ../notes; git config push.default matching; git config pull.autostash true
+         git config remote.origin.push refs/heads/side:refs/heads/side
+         git branch side; git push -q origin side; git checkout -q side
+         git commit -q --allow-empty -m private; git checkout -q main; echo mine > src/code.rs",
+    )?;
+    let output = notes_session(&home, "echo local > current/log.md").output()?;
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("committed locally but not pushed"),
+        "{error}"
+    );
+    assert_eq!(
+        notes_shell(
+            &home,
+            "git -C origin log --format=%s side; cat notes/src/code.rs; git -C notes stash list"
+        )?,
+        "base\nmine\n"
+    );
+
+    let home = notes_fixture()?;
+    notes_shell(&home, "mv origin offline")?;
+    notes_session(&home, "echo local > current/log.md").output()?;
+    // Upstream moves too, so the retry has to rebase the saved commit.
+    notes_shell(
+        &home,
+        "mv offline origin; cd other; echo new > src/new.rs; git add .; git commit -qm new; git push -q",
+    )?;
+    notes_session(&home, ":").output()?;
+    assert_eq!(
+        notes_shell(
+            &home,
+            "git -C origin show main:current/log.md main:src/new.rs"
+        )?,
+        "local\nnew\n"
+    );
     Ok(())
 }
 
@@ -721,6 +788,28 @@ exec "$STRM_PINNED_OMP" "$@"
         .arg(selected_binary())
         .status()?;
     assert!(status.success(), "no-provider first chat");
+    Ok(())
+}
+
+#[test]
+#[ignore = "CI: pinned OMP in a loopback-only network namespace"]
+fn pinned_omp_contacts_only_the_chosen_provider() -> io::Result<()> {
+    let home = TempHome::new();
+    fixture_tool(
+        &super::pinned_omp_wrapper(&home)?,
+        "#!/bin/sh\nexec \"$STRM_PINNED_OMP\" \"$@\"\n",
+    )?;
+    let status = fixture_command("python3", &home)
+        .env(
+            "STRM_PINNED_OMP",
+            std::env::var_os("STRM_PINNED_OMP").unwrap(),
+        )
+        .env("PI_CODING_AGENT_DIR", home.path().join(".omp/agent"))
+        .arg("-c")
+        .arg(include_str!("../fixtures/omp-traffic.py"))
+        .arg(selected_binary())
+        .status()?;
+    assert!(status.success(), "unexpected network destinations");
     Ok(())
 }
 

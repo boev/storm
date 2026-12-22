@@ -70,7 +70,10 @@ for action in prior:
         labels.remove('agent:' + action[8:])
 if case.startswith('interrupted') and not saved:
     labels = ['agent:running']
-    saved = ['⚡ Storm · Running\n<!-- strm-claim:42-123-456 -->']
+    machine = '-7' if case == 'interrupted-elsewhere' else ''
+    saved = [f'⚡ Storm · Running\n<!-- strm-claim:42-123-456{machine} -->']
+    if case == 'interrupted-colleague':
+        saved.append('⚡ Storm → reviewer · REPORT\n<!-- storm-board-report -->\n<!-- strm-run:42 -->')
     if case == 'interrupted-second':
         saved.insert(0, '⚡ Storm → reviewer · REPORT ⛔\n<!-- storm-board-report -->\n<!-- strm-run:41 -->\n<!-- strm-strike -->')
 if case == 'worker-cargo-unavailable':
@@ -120,7 +123,7 @@ if method == 'GET':
         output({'login': 'builder'})
     elif endpoint in (repo + '/contents/.strm/team.yml', 'repos/fixture/other/contents/.strm/team.yml'):
         content = b'project: Test Board\nmembers: [builder]\n'
-        if case == 'retry-approval' and not (root / 'omit-owner').exists():
+        if case == 'interrupted-colleague' or case == 'retry-approval' and not (root / 'omit-owner').exists():
             content = b'project: Test Board\nmembers: [builder, fixture]\n'
         if (root / 'wrong-team').exists():
             content = b'project: Another Board\nmembers: [builder]\n'
@@ -172,6 +175,8 @@ if method == 'GET':
                   'actor': {'login': actor}}]])
     elif endpoint == repo + '/issues/42/comments?per_page=100':
         rows = [{'body': text, 'user': {'login': 'builder'}} for text in saved]
+        if case == 'interrupted-colleague':
+            rows.append({'body': '⚡ Storm · Running\n<!-- strm-claim:43-9-9-7 -->', 'user': {'login': 'fixture'}})
         if case == 'retry-approval':
             rows = json.loads((root / 'retry-comments').read_text()) + rows
         output([rows])
@@ -776,6 +781,27 @@ fn interrupted_run_keeps_origin_branch_and_counts_distinct_strikes_once() -> io:
             remote_note(&origin, "card/42")?.as_deref(),
             Some("before\n")
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn tick_leaves_a_run_claimed_on_another_machine_alone() -> io::Result<()> {
+    for case in ["interrupted-elsewhere", "interrupted-colleague"] {
+        let home = fixture()?;
+        fs::write(home.path().join("card-case"), case)?;
+        let output = board(&home, "tick")?;
+        assert!(
+            output.status.success(),
+            "{case}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            "running · #42 · claimed on another machine\n",
+            "{case}"
+        );
+        assert!(!home.path().join("writes").exists(), "{case}");
     }
     Ok(())
 }

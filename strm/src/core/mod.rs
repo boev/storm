@@ -13,5 +13,4 @@ pub(crate) mod release;
 pub mod setup;
 pub mod skill;
 pub mod version;
-pub(crate) mod voice;
 pub mod yaml;

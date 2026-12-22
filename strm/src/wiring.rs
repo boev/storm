@@ -265,18 +265,9 @@ fn execute_launch(command: Command) -> ResultView {
                 output: launch::USAGE.into(),
             }
         }
-        Command::Dictate => {
-            return ResultView::Launch {
-                status: crate::adapters::dictate::run(),
-                output: String::new(),
-            }
-        }
         Command::AutoSession(focus) => profile::locate()
             .and_then(|location| crate::wiring_board::foreground::open(&location, &focus))
             .map(|()| launch::Output::success(String::new())),
-        Command::DictateDecode => {
-            crate::adapters::dictate_decode::run().map(|()| launch::Output::success(String::new()))
-        }
         Command::VerifyResume => std::env::home_dir()
             .ok_or_else(|| io::Error::other("Home folder unavailable"))
             .and_then(|home| native::verify(&home))
@@ -767,7 +758,7 @@ impl LaunchHost for SystemLaunch {
         }
         let status = native::wait(command)?;
         if let Err(error) = notes::publish(&root, &self.state, &folders) {
-            eprintln!("⚠ Notes were not committed and pushed: {error}");
+            eprintln!("⚠ Notes not published: {error}");
         }
         use std::os::unix::process::ExitStatusExt;
         let status = status

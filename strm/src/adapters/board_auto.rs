@@ -35,6 +35,23 @@ fn pickup_path(home: &Path) -> PathBuf {
     home.join(".local/state/storm/board/auto/.pickup.lock")
 }
 
+// Published in claims, so only a digest leaves the machine. The home is included
+// because the pickup lock is per home.
+pub(crate) fn machine(home: &Path) -> u32 {
+    use sha2::{Digest, Sha256};
+    use std::os::unix::ffi::OsStrExt;
+    // Zero means unknown, which never counts as this machine.
+    let Some(id) = fs::read("/etc/machine-id").ok().filter(|id| id.len() >= 32) else {
+        return 0;
+    };
+    let mut hash = Sha256::new();
+    hash.update(b"strm-claim\0");
+    hash.update(id);
+    hash.update(home.as_os_str().as_bytes());
+    let digest = hash.finalize();
+    u32::from_le_bytes([digest[0], digest[1], digest[2], digest[3]])
+}
+
 pub(crate) fn lock(home: &Path) -> io::Result<Box<dyn SettingsLock>> {
     let fd = SystemFiles::open_lock(&pickup_path(home))?;
     match flock(&fd, FlockOperation::NonBlockingLockExclusive) {

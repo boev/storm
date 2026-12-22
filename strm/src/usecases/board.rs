@@ -37,6 +37,8 @@ impl Focus {
 #[derive(Default)]
 struct Comments {
     messages: Vec<String>,
+    /// The newest claim belongs to another account on the team.
+    claimed_elsewhere: bool,
     retry: Option<(String, usize)>,
 }
 
@@ -332,8 +334,11 @@ impl Board<'_> {
                 }
             }
             decide(PickupDecision::Running(card.number));
-            if repair {
-                self.interrupted(host, card, &items, topic)?;
+            if repair && !self.interrupted(host, card, &items, topic)? {
+                return Ok(format!(
+                    "running · #{} · claimed on another machine",
+                    card.number
+                ));
             }
             return Ok(format!("running · #{}", card.number));
         }
@@ -501,24 +506,37 @@ impl Board<'_> {
             .find(|item| item.status.as_deref() == Some(self.policy.status(Lane::Running)))
     }
 
+    /// Recovers a dead local run. Returns false when another machine owns the claim:
+    /// holding our lock says nothing about whether that run is still alive.
     fn interrupted(
         &self,
         host: &dyn BoardHost,
         card: &Card,
         items: &[Item],
         topic: Option<&BoardTopic>,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let comments = self.comments(card)?;
+        if comments.claimed_elsewhere {
+            return Ok(false);
+        }
         let Some((claim, milestone)) = latest_claim(&comments.messages) else {
-            return Ok(());
+            return Ok(true);
         };
+        // Claims from builds before 2.0.15 have no machine field.
+        if claim
+            .split('-')
+            .nth(3)
+            .is_some_and(|machine| machine == "0" || machine != host.machine().to_string())
+        {
+            return Ok(false);
+        }
         let item = Self::item(card, items)?
             .ok_or_else(|| io::Error::other("Running card is missing its Project item"))?;
         if let Some(lane) = reported_lane(&comments.messages, claim) {
             self.ensure_topic(card, topic)?;
             self.move_card(card, &item.id, lane)?;
             host.progress(lane_progress(lane), card.number);
-            return Ok(());
+            return Ok(true);
         }
         let branch = format!("card/{}", card.number);
         let landing = comments.messages.iter().rev().find_map(|body| {
@@ -561,7 +579,7 @@ impl Board<'_> {
                     infrastructure_failure: false,
                     landed: Some(landed.into()),
                 };
-                return self.finish(
+                self.finish(
                     host,
                     card,
                     &item.id,
@@ -569,7 +587,8 @@ impl Board<'_> {
                     (claim, milestone),
                     &comments,
                     topic,
-                );
+                )?;
+                return Ok(true);
             }
             // Unchanged refs cannot distinguish rejection from an in-flight push.
             return Err(io::Error::other(
@@ -593,7 +612,8 @@ impl Board<'_> {
             (claim, milestone),
             &comments,
             topic,
-        )
+        )?;
+        Ok(true)
     }
 
     pub(crate) fn hand_start(&self, host: &dyn BoardHost, number: u32) -> io::Result<()> {
@@ -743,7 +763,7 @@ impl Board<'_> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_nanos();
-        let claim = format!("{run}-{}-{nonce}", std::process::id());
+        let claim = format!("{run}-{}-{nonce}-{}", std::process::id(), host.machine());
         let mut claim_text = format!("⚡ Storm · Running\n<!-- strm-claim:{claim} -->");
         if let Some(milestone) = milestone {
             claim_text.push_str(&format!("\n<!-- strm-milestone:{milestone} -->"));
@@ -851,7 +871,21 @@ impl Board<'_> {
                 if let Some(date) = approved {
                     comments.retry = Some((date.to_owned(), comments.messages.len()));
                 }
-            } else if login.eq_ignore_ascii_case(&self.context.login) {
+                continue;
+            }
+            let own = login.eq_ignore_ascii_case(&self.context.login);
+            let member = || {
+                self.context
+                    .members
+                    .iter()
+                    .any(|member| member.eq_ignore_ascii_case(login))
+            };
+            if (body.starts_with("⚡ Storm · Running\n") || body == "⚡ Storm · Manual start")
+                && (own || member())
+            {
+                comments.claimed_elsewhere = !own;
+            }
+            if own {
                 comments.messages.push(body.to_owned());
             }
         }

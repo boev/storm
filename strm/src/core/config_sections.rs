@@ -33,33 +33,25 @@ fn named(value: &str, max: usize, first: fn(u8) -> bool, rest: &[u8]) -> bool {
 }
 
 pub(super) fn preferences(profile: &Mapping) -> Checked {
-    let voice = section(profile, "voice")?;
+    let web = section(profile, "web")?;
     require(
-        only(
-            voice,
-            &["wake", "close", "model", "language", "microphone", "f8"],
-        ),
-        "Unknown voice setting",
+        only(web, &["search", "sites"]),
+        "web accepts search and sites",
+    )?;
+    let names = |key, valid: fn(&str) -> bool| {
+        sequence(web.get(key))
+            .is_some_and(|items| items.iter().all(|item| text(Some(item)).is_some_and(valid)))
+    };
+    require(
+        choice(web, "search", &["provider", "off"])
+            || (names("search", |name| lower_name(name, 64, b"_-"))
+                && sequence(web.get("search")).is_some_and(|items| !items.is_empty())),
+        "web.search must be provider, off or a list of search engines such as [brave, kagi]",
     )?;
     require(
-        choice(voice, "model", &["large-v3-turbo", "base"]),
-        "voice.model must be large-v3-turbo or base",
+        choice(web, "sites", &["any"]) || names("sites", host),
+        "web.sites must be any or a list of host names such as [docs.rs, github.com]",
     )?;
-    require(
-        text(voice.get("language")).is_some_and(super::voice::valid_language),
-        "voice.language must be auto, en, de, bg, es, fr, it or pt",
-    )?;
-    require(
-        text(voice.get("microphone")).is_some_and(super::voice::valid_microphone),
-        "Use default or a PipeWire node name for voice.microphone",
-    )?;
-    require(
-        choice(voice, "f8", &["external", "storm"]),
-        "voice.f8 must be external or storm",
-    )?;
-    let wake = text(voice.get("wake")).unwrap_or_default();
-    let close = text(voice.get("close")).unwrap_or_default();
-    super::voice::validate(wake, close).map_err(invalid)?;
     require(
         choice(profile, "view", &["compact", "detailed"]),
         "view must be compact or detailed",
@@ -69,6 +61,17 @@ pub(super) fn preferences(profile: &Mapping) -> Checked {
     require(theme == "dusk", format!("cannot load theme '{theme}'"))?;
     let setup = profile.get("setup").and_then(map).is_some_and(valid_setup);
     require(setup, "invalid setup settings in storm.yml")
+}
+
+fn host(name: &str) -> bool {
+    name.len() <= 253
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
 }
 
 fn valid_setup(setup: &Mapping) -> bool {

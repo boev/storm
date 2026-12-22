@@ -4,9 +4,9 @@ use crate::core::{
 };
 use crate::ports::Files;
 use std::{
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
 };
 
 pub(crate) fn inputs(profile: &Value, home: &Path, root: &Path) -> io::Result<Inputs> {
@@ -46,13 +46,9 @@ pub(crate) fn inputs_for_pin(
     let providers =
         text(profile_mapping.get("providers")).ok_or_else(|| invalid("providers must be text"))?;
     if !matches!(providers, "all" | "custom") {
-        read_catalog(omp, root, &mut result)?;
+        read_catalog(omp, root, profile, &mut result)?;
     }
-    let needs_native_disabled = launch_config::needs_native_disabled_providers(profile, &result)
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    if needs_native_disabled {
-        result.native_disabled_providers = Some(config_get(omp, root, "disabledProviders")?);
-    }
+    result.native_disabled_providers = Some(config_get(omp, root, "disabledProviders")?);
     result.skill_directories = skill_directories(profile_mapping, home, data_home, package)?;
     Ok(result)
 }
@@ -176,14 +172,55 @@ pub(super) fn read_config(command: &mut Command, key: &str) -> io::Result<Value>
         .ok_or_else(|| invalid("OMP returned no native launch setting"))
 }
 
-fn read_catalog(omp: &Path, root: &Path, inputs: &mut Inputs) -> io::Result<()> {
-    let output = Command::new(omp)
-        .args(["models", "--json", "--no-extensions", "--kind", "all"])
-        .current_dir(root)
+/// Listing models makes OMP contact open catalogs, so the uninvited providers are
+/// blocked for this call as well. The arguments stay plain; the block arrives on stdin.
+pub(super) fn list_models(
+    omp: &Path,
+    folder: &Path,
+    all: bool,
+    settings: Option<&Value>,
+) -> io::Result<Output> {
+    // A launch passes the workspace it opens; setup falls back to the current one.
+    let current = match settings {
+        Some(_) => None,
+        None => super::profile::locate().ok().and_then(|at| {
+            crate::usecases::config::read(
+                &super::files::SystemFiles,
+                &at.profile,
+                &at.home,
+                &at.root,
+            )
+            .ok()
+        }),
+    };
+    let empty = Mapping::default();
+    let profile = settings
+        .or(current.as_ref())
+        .and_then(as_mapping)
+        .unwrap_or(&empty);
+    let blocked = serde_json::json!({"disabledProviders": launch_config::catalog_block(profile)});
+    let mut command = Command::new(omp);
+    command.args(["models", "--json", "--no-extensions"]);
+    if all {
+        command.args(["--kind", "all"]);
+    }
+    let mut child = command
+        .current_dir(folder)
         .env("OMP_SKIP_SETUP", "1")
-        .env("PI_CONFIG_FILES", "")
-        .stdin(Stdio::null())
-        .output()?;
+        .env("PI_CONFIG_FILES", "/dev/stdin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    if let Some(mut input) = child.stdin.take() {
+        // OMP reports an unreadable list itself; a closed pipe here is not the error to show.
+        let _ = input.write_all(blocked.to_string().as_bytes());
+    }
+    child.wait_with_output()
+}
+
+fn read_catalog(omp: &Path, root: &Path, profile: &Value, inputs: &mut Inputs) -> io::Result<()> {
+    let output = list_models(omp, root, true, Some(profile))?;
     if !output.status.success() {
         return Err(invalid("OMP could not read its native model catalog"));
     }
@@ -194,6 +231,10 @@ fn read_catalog(omp: &Path, root: &Path, inputs: &mut Inputs) -> io::Result<()> 
         .ok_or_else(|| invalid("OMP returned an invalid model catalog"))?;
     for row in rows {
         let Some(row) = as_mapping(row) else { continue };
+        // Search engines and local speech models are not model providers.
+        if text(row.get("kind")).is_some_and(|kind| kind != "chat") {
+            continue;
+        }
         let (Some(provider), Some(selector)) =
             (text(row.get("provider")), text(row.get("selector")))
         else {

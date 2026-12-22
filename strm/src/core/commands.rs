@@ -14,8 +14,6 @@ pub fn public_commands() -> &'static [(&'static str, &'static str)] {
             "brain",
             "Ask about workspace decisions: brain ask \"question\"",
         ),
-        ("access", "List credentials and pending approvals"),
-        ("jobs", "Manage scheduled jobs"),
         ("skills", "Add or remove skills"),
         ("pack", "Add and remove extension packs"),
         ("models", "List available providers, models and role fit"),

@@ -582,6 +582,10 @@ impl BoardHost for Host<'_> {
         board_auto::hand_pickup_holder(&self.location.home)
     }
 
+    fn machine(&self) -> u32 {
+        board_auto::machine(&self.location.home)
+    }
+
     fn cancelled(&self) -> bool {
         if self
             .cancelled
@@ -1023,7 +1027,9 @@ fn report_model(model: &str) -> String {
 
 fn allowed_provider(settings: &Value, provider: &str) -> bool {
     let enabled = match field(settings, "providers").and_then(text) {
-        Some("all" | "custom") => true,
+        Some("all") => true,
+        Some("custom") => matches!(field(settings, "models"), Some(Value::Mapping(models))
+            if crate::core::launch_config::configured_providers(models).contains_key(provider)),
         Some("openai") => matches!(provider, "openai" | "openai-codex"),
         Some("claude") => provider == "anthropic",
         Some("both") => matches!(provider, "openai" | "openai-codex" | "anthropic"),

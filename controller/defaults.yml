@@ -4,6 +4,7 @@ task:
   maxEffort: xhigh
   maxConcurrency: 3
   agentIdleTtlMs: 2700000
+  completionProbe: false
   disabledAgents: [sonic, scout, security-reviewer]
   agentAdvisor: {advisor: off, coder: off, reviewer: off, reviewer-b: off, researcher: off}
   agentModelOverrides: null
@@ -13,8 +14,6 @@ display:
   subagentLivePreview: true
 statusLine:
   compactThinkingLevel: false
-async:
-  enabled: true
 ask:
   enabled: true
 startup:
@@ -26,5 +25,15 @@ magicKeywords: {enabled: false}
 archive: {enabled: false}
 autolearn: {enabled: false}
 speech: {enabled: false}
-providers: {cacheWarming: "off"}
+stt: {enabled: false}
+providers: {cacheWarming: "off", fetch: local, webKeyless: false}
+# Not needed by Storm: extra model requests, remote page loads and other tools' skills.
+composer: {predictions: false}
+async: {enabled: true, widgets: false}
+marketplace: {autoUpdate: "off"}
+live: {provider: codex}
+tui: {renderEmbeds: false}
+find: {enabled: "off"}
+act: {enabled: "off"}
+skills: {enableClaudeProject: false, enableAgentsUser: false, enableAgentsProject: false}
 retry: {modelFallback: false, fallbackChains: null}

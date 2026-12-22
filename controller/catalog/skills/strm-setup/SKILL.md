@@ -35,13 +35,16 @@ Use Normal for work that needs the person's input. Humanless lets the agent expl
 
 - For an explicit Claude 5.6 group request, use `--want group:claude-5-6` in the neutral plan. It sets review and advice to Opus 5.6 and research to Sonnet 5.6, all at high effort. Keep an independent `reviewer-b` on another family, specifying `--want model:reviewer-b=SELECTOR` if needed. Check both sign-ins, provider filters, workspace overrides and costs before applying. The group preserves automatic advisor enablement; if enabled, advice can incur additional Opus charges. It leaves the main, coding and scouting models alone. The built-in reviewers are read-only and bypass RTK.
 - Keep lighter roles on the person's existing models unless asked. Never silently substitute a paid model or add free internet inference.
-- **Local candidate** in `strm models` is not proof of local inference. OMP does not report the effective endpoint or whether the server forwards requests. For local-only work, leave the role unset unless the endpoint and offline operation are verified. Never add a network fallback.
+- `strm models` leaves out free, local and helper models. Suggest one only when the person asks for it by name. Never add a network fallback.
 
-## Voice
+## Limits on models and the web
 
-On Linux x86-64, use **Config → Voice settings** for the shared offline Whisper model, language, microphone, F8 behavior and F9 phrases. Check readiness first. Reuse verified OpenWhispr files; let the person confirm the displayed size before downloading missing files. Restart the chat after changing settings. Never change global shortcuts or start a microphone without a request.
+- `providers`, `web.search`, `web.sites` and `omp.skills.includeSkills` are the person's allowlists. Widen one only on an explicit request that names what to add. Never work around a blocked site.
+- `web.sites` checks addresses given to tools. It is not a firewall.
 
-F8 stays external by default. With **Storm offline draft** selected, F8 inserts one utterance into the editor without sending. Press it again to cancel. Hey Storm starts off. F9 with confirmation or an interactive `/heystorm on` moves the microphone to this chat and stops any other Storm listener for this Linux user. `/heystorm` shows status and the active phrases. `/heystorm off`, switching sessions, entering Auto or 30 seconds of silence stops listening. Never restart it automatically. Hands-free chat sends completed speech as text to the active chat model, which may be remote.
+## Dictation
+
+Set `omp.stt.enabled` on request. Say that the first use downloads about 800 MB and that speech is transcribed on this computer. Restart the chat, then hold Space. `models.dictation` accepts only `local/` models.
 
 ## Add a skill
 

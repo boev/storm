@@ -12,7 +12,7 @@ use std::{
 };
 
 use crate::core::{
-    config_format,
+    config_format, launch_config,
     yaml::{self, Mapping, Value},
 };
 use crate::ports::Files;
@@ -276,7 +276,8 @@ pub(crate) fn run(request: Request<'_>) -> io::Result<Outcome> {
         skill_dirs.into_iter().collect(),
         &task_settings,
         model_roles,
-    );
+        settings,
+    )?;
     write_private(&config_path, &json_bytes(&config))?;
 
     let specialists = assets.package.join("specialists");
@@ -975,18 +976,39 @@ fn read_native_allowlist(
     }
 }
 
-fn board_config(skill_dirs: Vec<String>, task: &Value, roles: &Value) -> Value {
+fn board_config(
+    skill_dirs: Vec<String>,
+    task: &Value,
+    roles: &Value,
+    settings: &Value,
+) -> io::Result<Value> {
+    let (Some(profile), Some(models)) = (as_mapping(settings), as_mapping(roles)) else {
+        return Err(invalid("Board model settings are invalid"));
+    };
+    // Inline cards pass no roles. Scope by the owner's models as well, never by their absence.
+    let mut scope = models.clone();
+    if let Some(owner) = launch::field(settings, "models").and_then(as_mapping) {
+        for (role, model) in owner.iter() {
+            if !scope.contains_key(role) {
+                scope.insert(role.into(), model.clone());
+            }
+        }
+    }
+    let (_, blocked) = launch_config::blocked_providers(profile, &scope)
+        .map_err(|error| io::Error::other(error.to_string()))?;
     let disabled = strings(
         DISABLED_PROVIDERS
             .iter()
             .copied()
             .chain(["mcp-json"])
-            .map(str::to_owned),
+            .map(str::to_owned)
+            .chain(blocked),
     );
+    let roles = Value::Mapping(launch_config::with_helper_roles(&scope, None));
     let allowed = Value::Sequence(vec![Value::Bool(false)]);
-    object([
+    let config = object([
         ("disabledProviders", disabled),
-        ("modelRoles", roles.clone()),
+        ("modelRoles", roles),
         (
             "skills",
             object([
@@ -1021,7 +1043,13 @@ fn board_config(skill_dirs: Vec<String>, task: &Value, roles: &Value) -> Value {
                 ("fallbackChains", Value::Null),
             ]),
         ),
-    ])
+    ]);
+    let Value::Mapping(config) = config else {
+        return Err(invalid("Board configuration is invalid"));
+    };
+    crate::core::config::with_policy(config)
+        .map(Value::Mapping)
+        .map_err(|error| io::Error::other(error.to_string()))
 }
 
 fn tool_options(
