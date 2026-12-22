@@ -43,7 +43,7 @@ case "$*" in
 'config get modelRoles --json') printf '%s\n' '{"value":{"coder":"anthropic/old","native":"anthropic/native"}}' ;;
 'config get task.disabledAgents --json') printf '%s\n' '{"value":["user-agent"]}' ;;
 'config get disabledProviders --json') printf '%s\n' '{"value":["user-disabled"]}' ;;
-'models --json --no-extensions --kind all') printf '%s\n' '{"models":[{"provider":"openai-codex","selector":"openai-codex/main"},{"provider":"anthropic","selector":"anthropic/coder"},{"provider":"ollama","selector":"ollama/local"},{"provider":"google","selector":"google/other"}]}' ;;
+'models --json --no-extensions --kind all') printf '%s\n' '{"models":[{"provider":"openai-codex","selector":"openai-codex/main"},{"provider":"anthropic","selector":"anthropic/coder"},{"provider":"ollama","selector":"ollama/local"},{"provider":"google","selector":"google/other","pricingStatus":"fixed","cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0}}]}' ;;
 *) exit 12 ;;
 esac
 "#,
@@ -130,9 +130,23 @@ fn reconcile_applies_profiles_without_rewriting_inputs() {
         let expected = generated(&home);
         assert_eq!(expected.len(), 3, "{name}");
         if name == "scoped" {
-            assert!(expected
+            let overlay = expected
                 .values()
-                .any(|bytes| { String::from_utf8_lossy(bytes).contains("anthropic/coder") }));
+                .filter_map(|bytes| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+                .find(|row| row.get("enabledModels").is_some())
+                .unwrap();
+            assert_eq!(overlay["modelRoles"]["coder"], "anthropic/coder");
+            assert_eq!(
+                overlay["enabledModels"],
+                serde_json::json!(["anthropic/*", "openai-codex/*"])
+            );
+            for excluded in ["google", "ollama"] {
+                assert!(overlay["disabledProviders"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|provider| provider == excluded));
+            }
         }
         if let Some(contents) = contents {
             assert_eq!(fs::read_to_string(&profile).unwrap(), contents);

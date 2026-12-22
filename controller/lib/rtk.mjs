@@ -103,6 +103,9 @@ export function registerRTK(api, rewrite = rewriteCommand) {
   });
   api.on('tool_call', async (event, context) => {
     if (event.toolName !== 'bash' || typeof event.input?.command !== 'string') return;
+    // OMP supplies the definition name, not the task's user-chosen title or ID.
+    const { agent } = context;
+    if (agent?.kind === 'sub' && (agent.name === 'reviewer' || agent.name === 'reviewer-b')) return;
     const original = event.input.command;
     const word = literalCommandWord(original);
     if (!word) return { block: true, reason: blockReason(original) };

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Model groups:** the optional Claude 5.6 setup group uses Opus for review and advice and Sonnet for research. Reviewers bypass RTK. `strm models` marks unverified local candidates. The old `free_models` switch no longer adds providers: select providers explicitly.
+- **Doctor** recognizes intact themes from older installations instead of reporting them as damaged.
+
 - **Boards** now use reviewer and owner roles for questions. After two failed runs, only the repository owner listed on the team can approve a retry. Post `Approve retry` as the entire first line of a new comment. A trusted team member must then reapply Ready. Previous approval wording no longer unlocks a retry.
 - **Workspace guidance** asks agents to follow the project’s own checks, review process and permissions.
 

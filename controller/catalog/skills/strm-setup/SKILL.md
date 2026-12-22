@@ -31,6 +31,12 @@ Use Normal for work that needs the person's input. Humanless lets the agent expl
 4. Get approval for that exact plan and each external action. Then run `strm setup apply` for the reviewed plan. If the plan changed, review it again. `strm setup --yes` initializes defaults; it doesn't apply a plan.
 5. Verify the affected settings and `strm doctor --json`. If interrupted, inspect the result before continuing. `strm setup undo` restores the previous configuration, not sign-ins or external changes.
 
+## Model groups
+
+- For an explicit Claude 5.6 group request, use `--want group:claude-5-6` in the neutral plan. It sets review and advice to Opus 5.6 and research to Sonnet 5.6, all at high effort. Keep an independent `reviewer-b` on another family, specifying `--want model:reviewer-b=SELECTOR` if needed. Check both sign-ins, provider filters, workspace overrides and costs before applying. The group preserves automatic advisor enablement; if enabled, advice can incur additional Opus charges. It leaves the main, coding and scouting models alone. The built-in reviewers are read-only and bypass RTK.
+- Keep lighter roles on the person's existing models unless asked. Never silently substitute a paid model or add free internet inference.
+- **Local candidate** in `strm models` is not proof of local inference. OMP does not report the effective endpoint or whether the server forwards requests. For local-only work, leave the role unset unless the endpoint and offline operation are verified. Never add a network fallback.
+
 ## Voice
 
 On Linux x86-64, use **Config → Voice settings** for the shared offline Whisper model, language, microphone, F8 behavior and F9 phrases. Check readiness first. Reuse verified OpenWhispr files; let the person confirm the displayed size before downloading missing files. Restart the chat after changing settings. Never change global shortcuts or start a microphone without a request.

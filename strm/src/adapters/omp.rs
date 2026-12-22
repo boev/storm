@@ -46,8 +46,7 @@ pub(crate) fn inputs_for_pin(
     let providers =
         text(profile_mapping.get("providers")).ok_or_else(|| invalid("providers must be text"))?;
     if !matches!(providers, "all" | "custom") {
-        let allow_free = matches!(profile_mapping.get("free_models"), Some(Value::Bool(true)));
-        read_catalog(omp, root, allow_free, &mut result)?;
+        read_catalog(omp, root, &mut result)?;
     }
     let needs_native_disabled = launch_config::needs_native_disabled_providers(profile, &result)
         .map_err(|error| io::Error::other(error.to_string()))?;
@@ -177,7 +176,7 @@ pub(super) fn read_config(command: &mut Command, key: &str) -> io::Result<Value>
         .ok_or_else(|| invalid("OMP returned no native launch setting"))
 }
 
-fn read_catalog(omp: &Path, root: &Path, allow_free: bool, inputs: &mut Inputs) -> io::Result<()> {
+fn read_catalog(omp: &Path, root: &Path, inputs: &mut Inputs) -> io::Result<()> {
     let output = Command::new(omp)
         .args(["models", "--json", "--no-extensions", "--kind", "all"])
         .current_dir(root)
@@ -210,30 +209,6 @@ fn read_catalog(omp: &Path, root: &Path, allow_free: bool, inputs: &mut Inputs) 
             continue;
         }
         inputs.available_providers.insert(provider.to_owned());
-        if !allow_free
-            || selector
-                .bytes()
-                .any(|byte| matches!(byte, b'*' | b'?' | b'['))
-        {
-            continue;
-        }
-        let fixed_pricing =
-            matches!(row.get("pricingStatus"), Some(Value::String(status)) if status == "fixed");
-        let local = matches!(provider, "ollama" | "lmstudio" | "local");
-        let cost = mapping(row, "cost");
-        let known_free = fixed_pricing
-            && cost.is_some_and(|cost| {
-                ["input", "output", "cacheRead", "cacheWrite"]
-                    .iter()
-                    .all(|key| cost.get(key).is_some_and(is_zero))
-            });
-        if local || known_free {
-            inputs
-                .free_models
-                .entry(provider.to_owned())
-                .or_default()
-                .insert(selector.to_owned());
-        }
     }
     Ok(())
 }
@@ -336,15 +311,6 @@ fn valid_provider(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
-}
-
-fn is_zero(value: &Value) -> bool {
-    match value {
-        Value::Integer(number) => number.parse::<i64>().ok() == Some(0),
-        Value::Float(number) => *number == 0.0,
-        Value::Bool(false) => true,
-        _ => false,
-    }
 }
 
 fn read_value(path: &Path, message: &'static str) -> io::Result<Value> {

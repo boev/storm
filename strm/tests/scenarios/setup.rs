@@ -71,16 +71,18 @@ fn install_mock_omp_catalog(
         )?;
     }
     let openai_model = r#"{"provider":"openai-codex","selector":"openai-codex/test","name":"Fixture Model","deprecated":false,"capabilities":{"reasoning":"strong"},"role_fit":{"default":"strong","coder":"strong","reviewer":"good","researcher":"good","advisor":"good"}}"#;
-    let local_model = r#"{"provider":"local","selector":"local/model:8b","name":"Local Fixture","deprecated":false,"role_fit":{"default":"good"}}"#;
+    let local_model = r#"{"provider":"local","selector":"local/model:8b","name":"Local Fixture","costClass":"free","deprecated":false,"role_fit":{"default":"good"}}"#;
     let openai_catalog = format!(r#"{{"models":[{openai_model}]}}"#);
     let all_catalog = if !include_catalog_models {
         r#"{"models":[]}"#.to_owned()
     } else {
         let mut models = vec![openai_model];
         if include_anthropic {
-            models.push(
+            models.extend([
                 r#"{"provider":"anthropic","selector":"anthropic/test","name":"Claude Fixture","deprecated":false,"role_fit":{"default":"good"}}"#,
-            );
+                r#"{"provider":"anthropic","selector":"anthropic/claude-opus-5-6"}"#,
+                r#"{"provider":"anthropic","selector":"anthropic/claude-sonnet-5-6"}"#,
+            ]);
         }
         models.push(local_model);
         format!(r#"{{"models":[{}]}}"#, models.join(","))
@@ -109,6 +111,48 @@ esac
 
 fn read(path: &Path) -> io::Result<Vec<u8>> {
     fs::read(path)
+}
+
+#[test]
+fn claude_group_requires_both_models_and_preserves_other_roles() -> io::Result<()> {
+    let home = TempHome::new();
+    let binary = super::selected_binary();
+    let args = ["setup", "plan", "--json", "--want", "group:claude-5-6"];
+    install_live_omp(&home)?;
+    let missing = run(&binary, &home, &args)?;
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("Missing current model"));
+
+    install_mock_omp_with_anthropic(&home, true)?;
+    let profile = home.path().join("config/storm/storm.yml");
+    fs::create_dir_all(profile.parent().unwrap())?;
+    for reviewer in ["", "reviewer-b: anthropic/test", "reviewer-b: '@reviewer'"] {
+        fs::write(&profile, format!("version: 1\nmodels: {{{reviewer}}}\n"))?;
+        let unsafe_plan = run(&binary, &home, &args)?;
+        assert!(!unsafe_plan.status.success());
+        assert!(String::from_utf8_lossy(&unsafe_plan.stderr).contains("reviewer-b"));
+    }
+    fs::write(&profile, "version: 1\nproviders: both\nmodels: {coder: openai-codex/test, reviewer-b: openai/test}\n")?;
+    let disabled = run(&binary, &home, &args)?;
+    assert!(!disabled.status.success());
+    assert!(String::from_utf8_lossy(&disabled.stderr).contains("reviewer-b"));
+    let original = "version: 1\nproviders: both\nmodels: {default: openai-codex/test, coder: openai-codex/test, reviewer-b: openai-codex/test}\n";
+    fs::write(&profile, original)?;
+    let planned = run(&binary, &home, &args)?;
+    assert_success(&planned, &args);
+    let plan: serde_json::Value = serde_json::from_slice(&planned.stdout)?;
+    assert_eq!(fs::read_to_string(&profile)?, original);
+    assert_eq!(plan["steps"], serde_json::json!([]));
+    assert_eq!(plan["config"]["omp"]["advisor"]["enabled"], false);
+    let roles = &plan["config"]["models"];
+    for role in ["reviewer", "advisor"] {
+        assert_eq!(roles[role], "anthropic/claude-opus-5-6:high");
+    }
+    assert_eq!(roles["researcher"], "anthropic/claude-sonnet-5-6:high");
+    for role in ["coder", "reviewer-b"] {
+        assert_eq!(roles[role], "openai-codex/test");
+    }
+    Ok(())
 }
 
 #[test]
@@ -297,6 +341,20 @@ fn setup_plan_rejects_unlisted_providers_and_keeps_colon_model_tags() -> io::Res
             String::from_utf8_lossy(&output.stderr)
         );
     }
+
+    let list = run(&binary, &home, &["models"])?;
+    let list = String::from_utf8_lossy(&list.stdout);
+    assert!(list.contains("local/model:8b  [Local candidate · endpoint unverified]"));
+    let catalog = run(&binary, &home, &["models", "--json"])?;
+    let catalog: serde_json::Value = serde_json::from_slice(&catalog.stdout)?;
+    let local = catalog["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["selector"] == "local/model:8b")
+        .unwrap();
+    assert_eq!(local["family"], "local-candidate");
+    assert_eq!(local["cost_class"], "unknown");
 
     let tagged = run(
         &binary,
@@ -530,6 +588,9 @@ fn doctor_distinguishes_missing_and_stale_overlays_and_preserves_old_artifacts()
     let old_contents = b"{\"old\":true}\n";
     let old_path = overlay_dir.join(format!("{:x}.json", Sha256::digest(old_contents)));
     fs::write(&old_path, old_contents)?;
+    let prior_theme =
+        overlay_dir.join(format!("{:x}.omp-theme.json", Sha256::digest(old_contents)));
+    fs::write(prior_theme, old_contents)?;
     let current = run(&binary, &home, &["doctor", "--json"])?;
     assert!(String::from_utf8_lossy(&current.stdout).contains("\"name\": \"OMP overlay\""));
 

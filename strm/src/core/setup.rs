@@ -167,6 +167,7 @@ pub(crate) fn propose(
         return Err(invalid("Unknown setup recipe"));
     }
     let mut steps = Vec::new();
+    let mut group_advisor = None;
     let mut repo = None;
     let mut project = None;
     let mut board_action = "join";
@@ -203,6 +204,31 @@ pub(crate) fn propose(
                         ("provider", string(provider)),
                         ("how", string(method)),
                     ]));
+                }
+            }
+            "group" if input == "claude-5-6" => {
+                group_advisor.get_or_insert_with(|| {
+                    raw.get("models")
+                        .and_then(mapping)
+                        .is_some_and(config::advisor_default)
+                });
+                for (role, selector) in [
+                    ("reviewer", "anthropic/claude-opus-5-6"),
+                    ("advisor", "anthropic/claude-opus-5-6"),
+                    ("researcher", "anthropic/claude-sonnet-5-6"),
+                ] {
+                    if !rows(catalog, "models").iter().any(|row| {
+                        field(row, "selector") == Some(selector)
+                            && mapping(row).and_then(|m| m.get("deprecated"))
+                                != Some(&Value::Bool(true))
+                    }) {
+                        return Err(invalid(format!("Missing current model: {selector}")));
+                    }
+                    config::set_path(
+                        &mut raw,
+                        &format!("models.{role}"),
+                        string(format!("{selector}:high")),
+                    );
                 }
             }
             "model" => {
@@ -267,6 +293,9 @@ pub(crate) fn propose(
             _ => return Err(invalid("Unknown or invalid setup choice")),
         }
     }
+    if let Some(enabled) = group_advisor {
+        validate_review_group(&mut raw, enabled)?;
+    }
     match (repo, project) {
         (None, None) if board_adopt || board_action != "join" => {
             return Err(invalid(
@@ -301,6 +330,38 @@ pub(crate) fn propose(
         raw.insert("version".into(), Value::Integer("1".into()));
     }
     Ok((raw, steps))
+}
+
+fn validate_review_group(raw: &mut Mapping, advisor_was_enabled: bool) -> io::Result<()> {
+    let models = config::mapping(raw, "models").ok_or_else(|| invalid("Missing model roles"))?;
+    let choice = text(raw.get("providers")).unwrap_or("all");
+    let scope = super::launch_config::selected_providers(choice, models).map_err(invalid)?;
+    let allowed = |provider: &str| {
+        scope
+            .as_ref()
+            .is_none_or(|list| list.iter().any(|p| p == provider))
+    };
+    if !allowed("anthropic") {
+        return Err(invalid("The provider filter excludes Anthropic"));
+    }
+    let providers = super::launch_config::configured_providers(models);
+    let mut second = providers
+        .iter()
+        .filter(|(_, roles)| roles.contains(&"reviewer-b"))
+        .map(|(provider, _)| provider.as_str())
+        .peekable();
+    if second.peek().is_none()
+        || second.any(|provider| provider == "anthropic" || !allowed(provider))
+    {
+        return Err(invalid("Set reviewer-b to an enabled, independent provider with --want model:reviewer-b=SELECTOR"));
+    }
+    // A model choice alone must not start automatic, potentially billed advice.
+    if config::at(raw, "omp.advisor.enabled").is_none()
+        && config::advisor_default(models) != advisor_was_enabled
+    {
+        config::set_path(raw, "omp.advisor.enabled", Value::Bool(advisor_was_enabled));
+    }
+    Ok(())
 }
 
 fn reject_setup_state(key: &str) -> io::Result<()> {

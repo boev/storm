@@ -15,7 +15,6 @@ use crate::{
 const SETTINGS: &[(&str, &str, bool)] = &[
     ("models", "Model selectors and effort by Storm role.", true),
     ("providers", "Provider families shown in the OMP model picker.", true),
-    ("free_models", "Include known free models when filtering providers.", true),
     ("codex_weekly_fallback", "Saved fallback selector for Codex coding roles.", true),
     ("claude_code_skills", "Include skills from the user’s Claude Code skill directory.", true),
     ("rtk", "Opt in to the RTK tool filter.", true),

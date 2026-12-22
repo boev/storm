@@ -217,7 +217,7 @@ fn wizard(setup: &Setup<'_>, location: &Location, yes: bool) -> io::Result<Value
                     .iter()
                     .find(|row| field(row, "provider") == Some(provider))
                     .and_then(|row| field(row, "auth_status"))
-                    .is_some_and(|status| matches!(status, "signed in" | "available locally"))
+                    == Some("signed in")
             };
             if available && seen.insert(selector) {
                 models.push(model);
@@ -499,7 +499,9 @@ fn expected_overlay_paths(path: &Path, artifacts: &[Vec<u8>; 3]) -> [PathBuf; 3]
 
 fn overlay_suffix(path: &Path) -> Option<&'static str> {
     let name = path.file_name()?.to_str()?;
-    if name.ends_with(".theme.json") {
+    if name.ends_with(".omp-theme.json") {
+        Some(".omp-theme.json")
+    } else if name.ends_with(".theme.json") {
         Some(".theme.json")
     } else if name.ends_with(".json") {
         Some(".json")
@@ -518,7 +520,7 @@ fn valid_overlay(path: &Path, contents: &[u8]) -> bool {
     let name = format!("{:x}{suffix}", Sha256::digest(contents));
     path.file_name().and_then(|name| name.to_str()) == Some(name.as_str())
         && match suffix {
-            ".json" | ".theme.json" => {
+            ".json" | ".theme.json" | ".omp-theme.json" => {
                 serde_json::from_slice::<serde_json::Value>(contents).is_ok_and(|v| v.is_object())
             }
             ".css" => !contents.is_empty() && std::str::from_utf8(contents).is_ok(),
@@ -545,7 +547,7 @@ fn overlays(path: &Path, expected: Option<&[Vec<u8>; 3]>) -> io::Result<OverlayH
         found = true;
         let index = match suffix {
             ".json" => 0,
-            ".theme.json" => 1,
+            ".theme.json" | ".omp-theme.json" => 1,
             ".css" => 2,
             _ => continue,
         };
@@ -609,13 +611,18 @@ fn display(value: &Value, json: bool) -> String {
     if crate::core::setup::mapping(value).is_some_and(|map| map.contains_key("config")) {
         return format!("{}\n", flow(value, true));
     }
-    let models = rows(value, "models")
-        .iter()
-        .filter_map(|row| field(row, "selector"))
-        .collect::<Vec<_>>();
-    if models.is_empty() {
-        "No models available\n".into()
-    } else {
-        format!("{}\n", models.join("\n"))
+    let mut output = String::new();
+    for row in rows(value, "models") {
+        if let Some(selector) = field(row, "selector") {
+            output.push_str(selector);
+            if field(row, "family") == Some("local-candidate") {
+                output.push_str("  [Local candidate · endpoint unverified]");
+            }
+            output.push('\n');
+        }
     }
+    if output.is_empty() {
+        return "No models available\n".into();
+    }
+    output
 }

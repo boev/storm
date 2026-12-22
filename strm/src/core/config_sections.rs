@@ -125,7 +125,6 @@ pub(super) fn profile(profile: &Mapping) -> Checked {
     #[rustfmt::skip]
     let checks = [
         (choice(profile, "providers", &["claude", "openai", "both", "all", "custom"]), "providers must be claude, openai, both, all or custom"),
-        (boolean(profile, "free_models"), "free_models must be true or false"),
         (valid_packs(profile), "packs must be a list of unique lowercase pack names"),
         (boolean(profile, "claude_code_skills"), "claude_code_skills must be true or false"),
         (boolean(profile, "rtk"), "rtk must be true or false"),

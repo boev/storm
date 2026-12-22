@@ -88,7 +88,7 @@ pub(crate) fn snapshot(omp: &Path, home: &Path) -> io::Result<Value> {
     let provider_views = providers
         .into_iter()
         .map(|provider| {
-            let local = matches!(provider.as_str(), "ollama" | "lmstudio" | "local");
+            let local = local_candidate(&provider);
             let authenticated = signed_in.contains(&provider);
             let label = match provider.as_str() {
                 "openai-codex" => "ChatGPT".to_owned(),
@@ -111,7 +111,7 @@ pub(crate) fn snapshot(omp: &Path, home: &Path) -> io::Result<Value> {
                     Value::String(
                         if local {
                             if authenticated {
-                                "available locally"
+                                "endpoint unverified"
                             } else {
                                 "unknown"
                             }
@@ -223,11 +223,16 @@ fn model_view(provider: &str, selector: &str, row: &Mapping) -> Value {
     .map(str::to_ascii_lowercase);
     let context = context_tokens(row);
     let capabilities = capability_values(row);
-    let family = reported_family
-        .as_deref()
-        .and_then(family_for)
-        .or_else(|| family_for(provider))
-        .unwrap_or_else(|| "unclassified".into());
+    // The pinned catalog does not expose the effective endpoint or upstream routing.
+    let family = if local_candidate(provider) {
+        "local-candidate".into()
+    } else {
+        reported_family
+            .as_deref()
+            .and_then(family_for)
+            .or_else(|| family_for(provider))
+            .unwrap_or_else(|| "unclassified".into())
+    };
     let size = size_class(context);
     let (traits, fit, classification) = role_fit(&family, size, &capabilities);
     let cost_class = cost_class(provider, reported_cost_class.as_deref(), &cost);
@@ -284,7 +289,6 @@ fn role_fit(
         "anthropic" => [0.82, 0.90, 0.84, 0.58, 0.85],
         "google" => [0.76, 0.78, 0.90, 0.78, 0.84],
         "xai" => [0.74, 0.72, 0.76, 0.82, 0.76],
-        "local" => [0.60, 0.58, 0.58, 0.86, 0.60],
         _ => [0.0; 5],
     };
     let size_traits = size.map(|(index, _)| match index {
@@ -364,17 +368,15 @@ fn grade(value: Option<f64>) -> &'static str {
     }
 }
 
+fn local_candidate(provider: &str) -> bool {
+    matches!(provider, "ollama" | "lmstudio" | "local")
+}
+
 fn family_for(provider: &str) -> Option<String> {
     match provider {
         "openai" | "openai-codex" => Some("openai".into()),
-        "anthropic" | "google" | "xai" | "grok" | "ollama" | "lmstudio" => Some(
-            match provider {
-                "grok" => "xai",
-                "ollama" | "lmstudio" => "local",
-                other => other,
-            }
-            .into(),
-        ),
+        "anthropic" | "google" | "xai" => Some(provider.into()),
+        "grok" => Some("xai".into()),
         _ => None,
     }
 }
@@ -391,6 +393,9 @@ fn size_class(context: Option<u64>) -> Option<(usize, &'static str)> {
 }
 
 fn cost_class(provider: &str, reported: Option<&str>, cost: &Mapping) -> String {
+    if local_candidate(provider) {
+        return "unknown".into();
+    }
     if let Some(reported) = reported {
         return reported.into();
     }
@@ -400,9 +405,6 @@ fn cost_class(provider: &str, reported: Option<&str>, cost: &Mapping) -> String 
         .collect::<Vec<_>>();
     if !values.is_empty() && values.iter().all(|value| *value == 0.0) {
         return "free".into();
-    }
-    if matches!(provider, "ollama" | "lmstudio" | "local") {
-        return "local".into();
     }
     if values.is_empty() {
         return "unknown".into();

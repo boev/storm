@@ -7,7 +7,6 @@ use std::{collections::BTreeSet, fmt, path::Path};
 const DEFAULTS: &str = concat!("version: 1
 models: {}
 providers: all
-free_models: false
 claude_code_skills: false
 rtk: false
 codex_weekly_fallback: null
@@ -88,6 +87,7 @@ fn effective_mapping(mut raw: Mapping, home: &Path, root: &Path) -> Result<Mappi
         .cloned()
         .unwrap_or_default();
     canonicalize_roles(&mut workspace);
+    workspace.remove("free_models");
     let user_omp = managed_omp(&profile);
     let workspace_omp = managed_omp(&workspace);
     profile = merge(profile, workspace);
@@ -123,6 +123,7 @@ pub(crate) fn validate_profile(profile: &Mapping, home: &Path) -> Result<(), Con
 pub(crate) fn prepare_write(profile: &mut Mapping, home: &Path) -> Result<(), ConfigError> {
     let normalized = validate_standalone(profile, home, false)?;
     profile.remove("dictate");
+    profile.remove("free_models");
     if let Some(source) =
         at(&normalized, "update.source").filter(|_| at(profile, "update.source").is_some())
     {
@@ -164,6 +165,11 @@ pub(crate) fn check_key(key: &str) -> Result<(), ConfigError> {
 
 pub(crate) fn check_set(key: &str, value: &Value, workspace: bool) -> Result<(), ConfigError> {
     check_key(key)?;
+    if key == "free_models" {
+        return Err(invalid(
+            "Choose providers explicitly; price cannot establish locality",
+        ));
+    }
     if key == "dictate" {
         return Err(invalid("Use /heystorm on or off in the current chat"));
     }
@@ -585,6 +591,10 @@ fn validate(mut raw: Mapping, context: &Context<'_>) -> Result<Mapping, ConfigEr
         value if integer(value) == Some(1) => (),
         _ => return Err(invalid("storm.yml must be a mapping with version: 1")),
     }
+    // Older profiles used price or provider name to widen the provider filter.
+    if matches!(raw.get("free_models"), Some(Value::Bool(_))) {
+        raw.remove("free_models");
+    }
     // Retired draft defaults never authorize background recording or chat delivery.
     if choice(&raw, "dictate", &["off", "on", "always"]) {
         raw.remove("dictate");
@@ -739,7 +749,7 @@ pub(crate) fn canonicalize_roles(config: &mut Mapping) {
     }
 }
 
-fn advisor_default(models: &Mapping) -> bool {
+pub(super) fn advisor_default(models: &Mapping) -> bool {
     let families = |role| {
         let mut found = BTreeSet::new();
         providers(models, role, &mut Vec::new(), &mut found);
@@ -826,7 +836,7 @@ pub(crate) fn omp_features(profile: &Value) -> Mapping {
         .collect()
 }
 
-fn at<'a>(map: &'a Mapping, path: &str) -> Option<&'a Value> {
+pub(super) fn at<'a>(map: &'a Mapping, path: &str) -> Option<&'a Value> {
     match path.split_once('.') {
         Some((parent, rest)) => at(mapping(map, parent)?, rest),
         None => map.get(path),

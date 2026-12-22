@@ -21,4 +21,15 @@ test "$("$omp" --version)" = "omp/$version"
 echo "Verified OMP $version"
 export STRM_PINNED_OMP="$omp" STRM_PINNED_OMP_VERSION="$version" STRM_BOARD_REQUIRE_HOST_SCENARIOS=1
 unset STRM_BOARD_SANDBOX
-cargo test --locked --offline --test cli -- --include-ignored --nocapture launch::setup_provider_matrix pinned_omp_
+# Releases bring a precompiled test driver into the isolated namespace.
+driver=(cargo test --locked --offline --test cli --)
+if [[ $# == 2 ]]; then driver=("$2"); fi
+tests=$("${driver[@]}" --list pinned_omp_)
+for journey in launch::pinned_omp_first_chat launch::pinned_omp_provider_matrix \
+  launch::pinned_omp_intersects_allowlists_in_manual_and_card_launches \
+  launch::pinned_omp_starts_no_servers_for_empty_intersection \
+  launch::pinned_omp_blocks_project_mcp_without_shared_bindings \
+  board::pinned_omp_board_isolation board::pinned_omp_auto_returns_terminal_to_the_same_chat; do
+  grep -Fxq "$journey: test" <<<"$tests" || { echo "Missing journey: $journey" >&2; exit 1; }
+done
+"${driver[@]}" --include-ignored --nocapture pinned_omp_

@@ -981,7 +981,6 @@ function settingsEditor(row) {
   details.append(controls);
   return details;
 }
-let modelSettings = null;
 let showAllSettings = true;
 let currentState = null;
 let boardValue = null;
@@ -991,43 +990,9 @@ let pendingSectionAnchor = null;
 const settingNodes = [];
 const settingGroups = [];
 let settingsEmptyNote = null;
-function settingsForm(panel) {
-  if (!modelSettings) {
-    panel.append(button('Open model settings', async () => {
-      modelSettings = await request('/api/model-settings');
-      renderPage();
-    }));
-    return;
-  }
-  const choices = modelSettings.choices.map(row => [row.value, row.label]);
-  const unavailable = !modelSettings.choices.some(choice => choice.value === modelSettings.providers);
-  if (unavailable) choices.unshift([modelSettings.providers, 'Saved choice unavailable — sign in or choose another']);
-  const provider = picker('Model providers', choices, modelSettings.providers);
-  if (unavailable) provider.children[0].disabled = true;
-  const free = el('input'); free.type = 'checkbox'; free.checked = modelSettings.free_models;
-  const freeLabel = el('label', undefined, 'setting-check');
-  freeLabel.append(free, document.createTextNode('Also show free and local models'));
-  const advisor = picker('Advisor', [['', 'Default'], ['true', 'On'], ['false', 'Off']],
-    modelSettings.advisor === null ? '' : String(modelSettings.advisor));
-  const form = el('div', undefined, 'settings-form');
-  const apply = button('Apply model settings', async () => {
-    await request('/api/model-settings', {
-      providers: provider.value, free_models: String(free.checked), advisor: advisor.value
-    });
-    modelSettings = null;
-    await refresh();
-  }, 'apply-settings');
-  const updateApply = () => { apply.disabled = !modelSettings.choices.some(choice => choice.value === provider.value); };
-  provider.addEventListener('change', updateApply);
-  updateApply();
-  form.append(el('label', 'Providers'), provider, freeLabel,
-    el('label', 'Add a second model that watches the main chat and flags mistakes? Costs extra.'), advisor,
-    el('p', 'Changing providers replaces the current model roles.'), el('p', modelSettings.tip, 'custom-tip'), apply);
-  panel.append(form);
-}
 function settingGroup(key) {
   const normalized = String(key || '').toLowerCase();
-  if (normalized === 'providers' || normalized === 'free_models') return 'Providers';
+  if (normalized === 'providers') return 'Providers';
   if (normalized === 'codex_weekly_fallback' || normalized === 'models' || normalized.startsWith('models.')) return 'Models';
   if (normalized.startsWith('voice.')) return 'Voice';
   if (normalized.startsWith('update.')) return 'Update';

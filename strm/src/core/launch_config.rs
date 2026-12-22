@@ -48,7 +48,6 @@ pub(crate) struct Inputs {
     pub(crate) native_disabled_agents: Option<Value>,
     pub(crate) native_model_roles: Option<Value>,
     pub(crate) available_providers: BTreeSet<String>,
-    pub(crate) free_models: BTreeMap<String, BTreeSet<String>>,
     pub(crate) skill_directories: Vec<String>,
 }
 
@@ -101,6 +100,25 @@ fn model_scope(
 ) -> Result<Option<ModelScope>, ConfigError> {
     let choice =
         text(profile.get("providers")).ok_or_else(|| config::invalid("providers must be text"))?;
+    let Some(providers) = selected_providers(choice, models)? else {
+        return Ok(None);
+    };
+    let disallowed = inputs
+        .available_providers
+        .iter()
+        .filter(|provider| !providers.contains(provider))
+        .cloned()
+        .collect();
+    Ok(Some(ModelScope {
+        providers,
+        disallowed,
+    }))
+}
+
+pub(super) fn selected_providers(
+    choice: &str,
+    models: &Mapping,
+) -> Result<Option<Vec<String>>, ConfigError> {
     let providers = match choice {
         "all" | "custom" => return Ok(None),
         "claude" | "openai" | "both" => {
@@ -134,19 +152,7 @@ fn model_scope(
             ))
         }
     };
-    let free_providers: BTreeSet<&str> = inputs.free_models.keys().map(String::as_str).collect();
-    let disallowed = inputs
-        .available_providers
-        .iter()
-        .filter(|provider| {
-            !providers.contains(provider) && !free_providers.contains(provider.as_str())
-        })
-        .cloned()
-        .collect();
-    Ok(Some(ModelScope {
-        providers,
-        disallowed,
-    }))
+    Ok(Some(providers))
 }
 
 fn apply_model_scope(
@@ -161,16 +167,11 @@ fn apply_model_scope(
         }
         return Ok(());
     };
-    let mut enabled = scope
+    let enabled = scope
         .providers
         .iter()
         .map(|provider| Value::String(format!("{provider}/*")))
         .collect::<Vec<_>>();
-    for (provider, selectors) in &inputs.free_models {
-        if !scope.providers.contains(provider) {
-            enabled.extend(selectors.iter().cloned().map(Value::String));
-        }
-    }
     overlay.insert("enabledModels".into(), Value::Sequence(enabled));
     if !scope.disallowed.is_empty() {
         let mut disabled = sequence(overlay.get("disabledProviders"))
@@ -486,19 +487,15 @@ mod tests {
                 .into_iter()
                 .map(str::to_owned)
                 .collect(),
-            free_models: BTreeMap::from([
-                ("ollama".into(), BTreeSet::from(["ollama/local".into()])),
-                ("zai".into(), BTreeSet::from(["zai/free".into()])),
-            ]),
             skill_directories: vec!["/catalog".into(), "/already".into(), "/user".into()],
         };
 
         let [overlay, theme, css] = artifacts(&profile, &inputs).unwrap();
         let overlay = super::super::yaml::parse_bytes(&overlay).unwrap();
         let overlay = as_mapping(&overlay).unwrap();
-        let expected = parsed(r#"["anthropic/*", "openai-codex/*", "ollama/local", "zai/free"]"#);
+        let expected = parsed(r#"["anthropic/*", "openai-codex/*"]"#);
         assert_eq!(overlay.get("enabledModels"), Some(&expected));
-        let expected = parsed(r#"["native-blocked", "storm-blocked", "openai"]"#);
+        let expected = parsed(r#"["native-blocked", "storm-blocked", "ollama", "openai", "zai"]"#);
         assert_eq!(overlay.get("disabledProviders"), Some(&expected));
         let expected = parsed(
             r#"{"coder": "openai-codex/coder", "default": "anthropic/sonnet", "nativeOnly": null}"#,

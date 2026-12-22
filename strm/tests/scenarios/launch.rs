@@ -699,13 +699,39 @@ fn both_card_forms_select_the_exact_configured_origin() -> io::Result<()> {
 
 #[test]
 #[ignore = "CI: pinned OMP in a loopback-only network namespace"]
-fn setup_provider_matrix() -> io::Result<()> {
+fn pinned_omp_first_chat() -> io::Result<()> {
+    let home = TempHome::new();
+    fixture_tool(
+        &super::pinned_omp_wrapper(&home)?,
+        r#"#!/bin/sh
+if [ "$1" = --cwd ]; then set -- "$@" --no-session --offline; fi
+exec "$STRM_PINNED_OMP" "$@"
+"#,
+    )?;
+    let status = fixture_command("python3", &home)
+        .env(
+            "STRM_PINNED_OMP",
+            std::env::var_os("STRM_PINNED_OMP").unwrap(),
+        )
+        .env("PI_CODING_AGENT_DIR", home.path().join(".omp/agent"))
+        .env("OMP_SKIP_SETUP", "1")
+        .env("PI_OFFLINE", "1")
+        .arg("-c")
+        .arg(include_str!("../fixtures/first-chat.py"))
+        .arg(selected_binary())
+        .status()?;
+    assert!(status.success(), "no-provider first chat");
+    Ok(())
+}
+
+#[test]
+#[ignore = "CI: pinned OMP in a loopback-only network namespace"]
+fn pinned_omp_provider_matrix() -> io::Result<()> {
     let omp = std::env::var_os("STRM_PINNED_OMP").expect("matrix requires pinned OMP");
     for providers in [
         &["anthropic"][..],
         &["openai-codex"],
         &["anthropic", "openai-codex"],
-        &[],
     ] {
         let home = TempHome::new();
         fixture_tool(
@@ -714,9 +740,7 @@ fn setup_provider_matrix() -> io::Result<()> {
 if [ "$1" = --cwd ]; then
     if [ -z "$MATRIX_SESSION" ]; then set -- "$@" --no-session; fi
     if [ -n "$PI_OFFLINE" ]; then set -- "$@" --offline; fi
-    if [ -n "$MATRIX_KEY" ]; then
-        set -- "$@" --print -- "${MATRIX_PROMPT:-matrix-start}"
-    fi
+    set -- "$@" --print -- "${MATRIX_PROMPT:-matrix-start}"
 fi
 exec "$STRM_PINNED_OMP" "$@"
 "#,
@@ -736,9 +760,7 @@ exec "$STRM_PINNED_OMP" "$@"
         if providers.len() == 2 {
             command.env("MATRIX_SESSION", "1");
         }
-        if !providers.is_empty() {
-            command.env("MATRIX_KEY", "offline");
-        }
+        command.env("MATRIX_KEY", "offline");
         assert!(command.status()?.success(), "setup matrix: {providers:?}");
     }
     Ok(())

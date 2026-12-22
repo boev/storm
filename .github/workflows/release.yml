@@ -36,51 +36,17 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 2
-      - name: Build and verify static binary
+      - name: Prepare the native toolchain and sandbox
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target "$TARGET"
           cargo fetch --locked --manifest-path strm/Cargo.toml
-          cargo rustc --manifest-path strm/Cargo.toml --offline --locked --release --target "$TARGET" --bin strm -- -C linker=rust-lld -C strip=symbols
-          binary="strm/target/$TARGET/release/strm"
-          "$binary" --version
-          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) bash strm/package-linux.sh '${{ matrix.arch }}' "$binary" dist
-      - name: Rehearse the archive and test its STRM and OMP binaries
-        run: |
           sudo apt-get -qq update
           sudo apt-get -qq install --no-install-recommends bubblewrap
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
-          work=$(mktemp -d)
-          trap 'rm -rf -- "$work"' EXIT
-          archive=$(realpath dist/*.tar.gz)
-          (cd dist && sha256sum --strict -c *.sha256)
-          tar -xzf "$archive" -C "$work" bin/strm lock.json LICENSE LICENSE-MIT licenses themes/Archivo-OFL.txt
-          cmp LICENSE "$work/LICENSE"
-          cmp LICENSE-MIT "$work/LICENSE-MIT"
-          cmp controller/themes/Archivo-OFL.txt "$work/themes/Archivo-OFL.txt"
-          cmp strm/licenses/musl-COPYRIGHT "$work/licenses/musl-COPYRIGHT"
-          version=$(jq -er .version "$work/lock.json")
-          omp=$(jq -er .tools.omp.version "$work/lock.json")
-          mkdir -p "$work/home/.config/storm"
-          printf 'version: 1\nupdate: {on_start: off}\n' > "$work/home/.config/storm/storm.yml"
-          env -i HOME="$work/home" PATH=/usr/bin:/bin "$work/bin/strm" __install-archive \
-            "$version" "$(cut -d' ' -f1 dist/*.sha256)" "$archive" --yes --no-setup
-          store="$work/home/.local/share/storm-next"
-          cmp "$work/bin/strm" "$store/current/bin/strm"
-          cmp "$work/lock.json" "$store/current/lock.json"
-          mkdir "$work/project"
-          sudo unshare --net -- bash -ec '
-            ip link set lo up
-            cd "$2/project"
-            exec runuser -u "$1" -- env -i HOME="$2/home" PATH="$2/home/.local/bin:/usr/bin:/bin" \
-              bash -ec "strm setup --yes; strm doctor --json >/dev/null; strm ai --new --dry-run >/dev/null; python3 \"\$1\" strm --managed" -- "$3"
-          ' -- "$(id -un)" "$work" "$PWD/strm/tests/fixtures/setup-matrix.py"
-          sudo unshare --net -- bash -ec '
-            ip link set lo up
-            exec runuser -u "$1" -- env HOME="$2" PATH="$3" STRM_BIN="$4/bin/strm" \
-              RUSTUP_TOOLCHAIN="$6" bash strm/tests/check-pinned.sh "$5"
-          ' -- "$(id -un)" "$HOME" "$PATH" "$work" "$store/tools/omp/$omp/omp" "$RUSTUP_TOOLCHAIN"
+      - name: Build, install and test the native release
+        run: bash strm/release-check.sh --package-only '${{ matrix.arch }}' dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: linux-${{ matrix.arch }}
