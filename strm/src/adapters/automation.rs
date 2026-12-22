@@ -411,6 +411,13 @@ impl Status {
     }
 
     pub(crate) fn print(&self) {
+        print!("{}", self.text());
+    }
+
+    pub(crate) fn text(&self) -> String {
+        use std::fmt::Write as _;
+
+        let mut text = String::new();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -422,32 +429,45 @@ impl Status {
             None => "Unknown",
         };
         if let Some(last) = self.last {
-            println!(
+            let _ = writeln!(
+                text,
                 "Last check: {} · {}",
                 stamp(last),
                 self.outcome.as_deref().unwrap_or("Result unavailable")
             );
         } else {
-            println!("Last check: Not reported");
+            let _ = writeln!(text, "Last check: Not reported");
         }
         if let Some((at, decision)) = &self.last_pick {
-            println!("Last pick: {} · {decision}", stamp(*at));
+            let _ = writeln!(text, "Last pick: {} · {decision}", stamp(*at));
         }
-        println!("Worker: {worker} · Timer: {}", self.timer);
+        let _ = writeln!(text, "Worker: {worker} · Timer: {}", self.timer);
         if let Some(problem) = self.problem {
-            println!("{problem} · {}", self.action.unwrap_or_default());
+            let _ = writeln!(text, "{problem} · {}", self.action.unwrap_or_default());
         }
         match (self.pickup, self.next) {
-            (Some(false), _) => println!("Next check: Pickup off"),
-            (Some(true), _) if self.checking => println!("Next check: After current run"),
-            (Some(true), Some(next)) if next > now => println!(
-                "Next timer: in {}m {}s",
-                (next - now) / 60,
-                (next - now) % 60
-            ),
-            (Some(true), Some(_)) => println!("Next timer: Due"),
-            _ => println!("Next check: Not reported"),
+            (Some(false), _) => {
+                let _ = writeln!(text, "Next check: Pickup off");
+            }
+            (Some(true), _) if self.checking => {
+                let _ = writeln!(text, "Next check: After current run");
+            }
+            (Some(true), Some(next)) if next > now => {
+                let _ = writeln!(
+                    text,
+                    "Next timer: in {}m {}s",
+                    (next - now) / 60,
+                    (next - now) % 60
+                );
+            }
+            (Some(true), Some(_)) => {
+                let _ = writeln!(text, "Next timer: Due");
+            }
+            _ => {
+                let _ = writeln!(text, "Next check: Not reported");
+            }
         }
+        text
     }
 }
 

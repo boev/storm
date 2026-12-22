@@ -292,6 +292,37 @@ impl Board<'_> {
         Ok(())
     }
 
+    /// Cards that automatic pickup has or will touch, with the reason for a blocked one.
+    pub(crate) fn active(&self) -> io::Result<Vec<String>> {
+        let mut rows = Vec::new();
+        for card in self.cards()?.iter().filter(|card| !card.closed) {
+            let Ok(lane @ (Lane::Ready | Lane::Running | Lane::Review | Lane::Blocked)) =
+                self.policy.lane(card)
+            else {
+                continue;
+            };
+            let mut row = format!(
+                "#{} · {} · {}",
+                card.number,
+                self.policy.status(lane),
+                card.title
+            );
+            if lane == Lane::Blocked {
+                let comments = self.comments(card)?;
+                let report = comments.messages.iter().rev().find(|body| is_report(body));
+                // Header, marker, state, then the summary.
+                let reason = report
+                    .and_then(|body| body.lines().skip(2).filter(|line| !line.is_empty()).nth(1));
+                if let Some(reason) = reason {
+                    row.push_str(" · ");
+                    row.extend(reason.chars().take(200));
+                }
+            }
+            rows.push(row);
+        }
+        Ok(rows)
+    }
+
     pub(crate) fn adopt(&self) -> io::Result<()> {
         self.verify()?;
         if let Some(label) = &self.policy.manual_label {

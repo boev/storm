@@ -1296,6 +1296,16 @@ fn cargo_preflight_failure_blocks_without_spending_another_strike() -> io::Resul
         !writes.contains("agent:review") && !root.join("pushes").exists(),
         "{writes}"
     );
+    let status = board(&home, "status")?;
+    let status = String::from_utf8_lossy(&status.stdout);
+    assert!(
+        status.contains("\nLast pick: ")
+            && status.contains("Picked #42")
+            && status.contains(
+                "\n#42 · Blocked · Fixture · Board Cargo cache contains non-registry files"
+            ),
+        "{status}"
+    );
     Ok(())
 }
 

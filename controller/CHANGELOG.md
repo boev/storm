@@ -7,6 +7,7 @@
 
 - **Boards** now use reviewer and owner roles for questions. After two failed runs, only the repository owner listed on the team can approve a retry. Post `Approve retry` as the entire first line of a new comment. A trusted team member must then reapply Ready. Previous approval wording no longer unlocks a retry.
 - **Two machines, one board:** a check no longer blocks a card that is still running on another computer. If that computer is gone for good, move the card out of Running yourself. Update every machine that runs pickup.
+- `strm board status` shows the last automatic pick, the next check and every Ready, Running, Review or Blocked card, with the reason a card is blocked.
 - **Board runs switch provider.** When the lead model's provider reaches its limit or refuses the sign-in, the run continues on your next model from another provider. If none can work, the card stays Ready without a failed attempt and pickup waits longer between tries.
 - **Editing a card while it runs** sends it back to Ready for a run with the new text. It no longer counts as a failed run.
 - Closing a running card no longer holds up the queue.

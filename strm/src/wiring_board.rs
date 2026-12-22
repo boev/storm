@@ -143,10 +143,12 @@ fn dispatch(
         "status" => {
             board.verify()?;
             Ok(format!(
-                "Board: {} · {}\nState: {}\n",
+                "Board: {} · {}\nState: {}\n{}{}",
                 board.context.repo,
                 project,
-                if paused { "paused" } else { "ready for ticks" }
+                if paused { "paused" } else { "ready for ticks" },
+                automation::Status::read(location).text(),
+                lines(board.active()?)
             ))
         }
         _ => Err(io::Error::other("Unknown board command")),
