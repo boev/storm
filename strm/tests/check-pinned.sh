@@ -26,7 +26,7 @@ driver=(cargo test --locked --offline --test cli --)
 if [[ $# == 2 ]]; then driver=("$2"); fi
 tests=$("${driver[@]}" --list pinned_omp_)
 for journey in launch::pinned_omp_first_chat launch::pinned_omp_provider_matrix \
-  launch::pinned_omp_intersects_allowlists_in_manual_and_card_launches \
+  launch::pinned_omp_manual_mcp_allowlist launch::pinned_omp_card_mcp_allowlist \
   launch::pinned_omp_starts_no_servers_for_empty_intersection \
   launch::pinned_omp_blocks_project_mcp_without_shared_bindings \
   board::pinned_omp_board_isolation board::pinned_omp_auto_returns_terminal_to_the_same_chat; do

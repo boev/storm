@@ -767,7 +767,16 @@ exec "$STRM_PINNED_OMP" "$@"
 }
 
 #[test]
-fn pinned_omp_intersects_allowlists_in_manual_and_card_launches() -> io::Result<()> {
+fn pinned_omp_manual_mcp_allowlist() -> io::Result<()> {
+    check_mcp_allowlist(&["ai", "--new"])
+}
+
+#[test]
+fn pinned_omp_card_mcp_allowlist() -> io::Result<()> {
+    check_mcp_allowlist(&["ai", "42"])
+}
+
+fn check_mcp_allowlist(arguments: &[&str]) -> io::Result<()> {
     let Some(omp) = std::env::var_os("STRM_PINNED_OMP").map(PathBuf::from) else {
         return Ok(());
     };
@@ -814,27 +823,29 @@ fn pinned_omp_intersects_allowlists_in_manual_and_card_launches() -> io::Result<
         ),
     )?;
     install_card_tools(&home)?;
-    let path = test_path(&home)?;
-
-    for arguments in [&["ai", "--new"][..], &["ai", "42"][..]] {
-        let output = fixture_command(selected_binary(), &home)
-            .env("PATH", &path)
-            .env("MCP_FIXTURE_MARKER", &marker)
-            .env_remove("PI_CODING_AGENT_DIR")
-            .env_remove("OMP_PROFILE")
-            .env_remove("PI_PROFILE")
-            .env_remove("PI_CONFIG_DIR")
-            .args(arguments)
-            .current_dir(&project)
-            .output()?;
-        assert!(
-            output.status.success(),
-            "{arguments:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    let starts = fs::read_to_string(&marker)?;
-    assert_eq!(starts.lines().collect::<Vec<_>>(), ["allowed", "allowed"]);
+    let output = fixture_command(selected_binary(), &home)
+        .env("PATH", test_path(&home)?)
+        .env("MCP_FIXTURE_MARKER", &marker)
+        .env_remove("PI_CODING_AGENT_DIR")
+        .env_remove("OMP_PROFILE")
+        .env_remove("PI_PROFILE")
+        .env_remove("PI_CONFIG_DIR")
+        .args(arguments)
+        .current_dir(&project)
+        .output()?;
+    assert!(
+        output.status.success(),
+        "{arguments:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // A cold OMP probes the protocol in one process and lists tools in another.
+    // Reusing a home would let the next launch answer from the first one's cache.
+    let events = fs::read_to_string(&marker)?;
+    assert_eq!(
+        events.lines().collect::<Vec<_>>(),
+        ["allowed", "server/discover", "allowed", "tools/list"],
+        "{arguments:?}: expected only the allowed probe and tool session"
+    );
 
     let overlays = fs::read_dir(home.path().join("state/storm/launch"))?
         .filter_map(Result::ok)
@@ -965,8 +976,11 @@ import json
 import os
 import sys
 
-with open(os.environ["MCP_FIXTURE_MARKER"], "a", encoding="utf-8") as marker:
-    marker.write(sys.argv[-1] + "\n")
+def record(event):
+    with open(os.environ["MCP_FIXTURE_MARKER"], "a", encoding="utf-8") as marker:
+        marker.write(event + "\n")
+
+record(sys.argv[-1])
 
 for line in sys.stdin:
     message = json.loads(line)
@@ -982,6 +996,8 @@ for line in sys.stdin:
     else:
         result = {}
     if "id" in message:
+        if method in ("server/discover", "tools/list"):
+            record(method)
         print(json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}), flush=True)
 "#,
     )
@@ -992,8 +1008,15 @@ fn install_real_omp(home: &TempHome, omp: &Path) -> io::Result<()> {
     fixture_tool(
         &wrapper,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = --cwd ]; then export OPENAI_API_KEY=fixture-not-a-credential; printf '%s\\n' '{{\"type\":\"get_state\"}}' | exec '{}' \"$@\" --model openai/gpt-4o-mini --mode rpc --no-session; else exec '{}' \"$@\"; fi\n",
-            omp.display(),
+            r#"#!/bin/sh
+if [ "$1" = --cwd ]; then
+    # Wait for initial MCP discovery to settle before the one-shot RPC exits.
+    export OMP_MCP_STARTUP_TIMEOUT_MS=0 OPENAI_API_KEY=fixture-not-a-credential
+    printf '%s\n' '{{"type":"get_state"}}' | exec '{0}' "$@" --model openai/gpt-4o-mini --mode rpc --no-session
+else
+    exec '{0}' "$@"
+fi
+"#,
             omp.display()
         ),
     )
