@@ -382,6 +382,7 @@ pub(crate) fn report(state: &str, summary: &str, evidence: &[String]) -> String 
         "partial" => ("PARTIAL", "⚠️"),
         "blocked" => ("BLOCKED", "⛔"),
         "question" => ("Question", "❓"),
+        "requeued" => ("BACK TO READY", "🔁"),
         _ => ("BLOCKED", "⛔"),
     };
     let header = if state == "question" {

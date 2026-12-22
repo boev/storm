@@ -51,6 +51,8 @@ struct Prepared {
     skills: Selection,
     allow_agents: bool,
     model: String,
+    /// The owner's other choices for the lead model, for when its provider is down.
+    spares: Vec<String>,
     cost: Option<String>,
     model_roles: Value,
     execution: String,
@@ -324,6 +326,14 @@ impl<'a> Host<'a> {
             }
         }
         let execution = model_execution_line(&model, model_source, &execution_roles);
+        let spares = if model_source == "config" {
+            model_choices(models, "orchestrator", &mut Vec::new())
+                .into_iter()
+                .filter(|spare| permit(spare))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let is_epic = crate::core::board_epic::is_epic(card);
         let (topic_number, topic_is_epic, topic_node) = topic
             .map_or((card.number, is_epic, card.node.as_str()), |topic| {
@@ -345,6 +355,7 @@ impl<'a> Host<'a> {
             skills,
             allow_agents,
             model,
+            spares,
             cost: cost.map(str::to_owned),
             model_roles: Value::Mapping(model_roles),
             execution,
@@ -461,7 +472,12 @@ impl<'a> Host<'a> {
                 },
                 result.blocker,
             ),
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
+            Err(error)
+                if error.kind() == io::ErrorKind::Interrupted
+                    || provider_down(&error).is_some() =>
+            {
+                return Err(error)
+            }
             Err(error) => {
                 let mut outcome = Outcome::blocked(error);
                 if !evidence_only {
@@ -650,18 +666,73 @@ impl BoardHost for Host<'_> {
         confirm_retention: &dyn Fn() -> io::Result<()>,
         announce: &LandingNotice<'_>,
     ) -> io::Result<Outcome> {
-        self.run_candidate(
-            card,
-            milestone,
-            &self
-                .prepared
-                .borrow_mut()
-                .take()
-                .ok_or_else(|| invalid("Board candidate was not prepared"))?,
-            confirm,
-            confirm_retention,
-            announce,
-        )
+        let mut plan = self
+            .prepared
+            .borrow_mut()
+            .take()
+            .ok_or_else(|| invalid("Board candidate was not prepared"))?;
+        let mut down: Vec<(String, String)> = Vec::new();
+        loop {
+            let result =
+                self.run_candidate(card, milestone, &plan, confirm, confirm_retention, announce);
+            let error = match result {
+                Err(error) if provider_down(&error).is_some() => error,
+                result => {
+                    board_auto::release(&self.location.home);
+                    return result;
+                }
+            };
+            let name = provider(&plan.model).to_owned();
+            let reason = format!("{name}: {error}");
+            down.push((name, reason));
+            let next = plan
+                .spares
+                .iter()
+                .find(|spare| !down.iter().any(|(name, _)| name == provider(spare)))
+                .cloned();
+            let reasons = down
+                .iter()
+                .map(|(_, reason)| reason.as_str())
+                .collect::<Vec<_>>()
+                .join("; ");
+            let Some(next) = next else {
+                board_auto::hold(&self.location.home)?;
+                return Ok(Outcome::requeued(format!(
+                    "No AI provider could work on this card ({reasons}). It stays Ready."
+                )));
+            };
+            // One limit covers the whole card. Specialists' spending is not reported here, so
+            // their third counts as used.
+            if let Some(limit) = plan
+                .cost
+                .as_deref()
+                .and_then(|cost| cost.parse::<f64>().ok())
+            {
+                let spent = provider_down(&error).map_or(limit, |down| down.spent);
+                let specialists = if plan.allow_agents { limit / 3.0 } else { 0.0 };
+                let left = ((limit - spent - specialists) * 1e6).floor() / 1e6;
+                if left <= 0.0 {
+                    return Ok(Outcome::infrastructure_blocked(invalid(format!(
+                        "The run limit was used up before another provider could continue ({reasons})"
+                    ))));
+                }
+                plan.cost = Some(format!("{left:.6}"));
+            }
+            // The kept branch carries the work so far to the next model.
+            plan.execution = format!(
+                "{}; continued with {} ({reasons})",
+                plan.execution,
+                report_model(&next)
+            );
+            plan.model = next;
+        }
+    }
+
+    fn waiting(&self) -> Option<u64> {
+        // A check by hand means the owner has fixed the sign-in or plan.
+        (self.progress.is_some() || board_auto::from_timer())
+            .then(|| board_auto::held_minutes(&self.location.home))
+            .flatten()
     }
 
     fn origin_tips(&self, branches: &[&str]) -> io::Result<Vec<Option<String>>> {
@@ -979,6 +1050,16 @@ fn select_model(
         .find(|model| permitted_model(model, settings, available, cost))
         .map(|model| (model, "config"))
         .ok_or_else(|| invalid("No configured board model is signed in within the approved budget"))
+}
+
+fn provider(model: &str) -> &str {
+    model
+        .split_once('/')
+        .map_or(model, |(provider, _)| provider)
+}
+
+fn provider_down(error: &io::Error) -> Option<&super::auto_rpc::ProviderDown> {
+    error.get_ref()?.downcast_ref()
 }
 
 fn permitted_model(model: &str, settings: &Value, available: &Value, cost: Option<&str>) -> bool {

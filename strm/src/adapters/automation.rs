@@ -164,6 +164,10 @@ fn describe(check: &Check, details: bool) -> String {
     let (mut text, skips) = match &check.decision {
         Paused => ("No pick · pickup paused".into(), None),
         Cancelled => ("No pick · check cancelled".into(), None),
+        Waiting(minutes) => (
+            format!("No pick · no AI provider available · next try in {minutes} min"),
+            None,
+        ),
         Busy => ("No pick · pickup already busy".into(), None),
         Running(n) => (format!("No pick · #{n} already running"), None),
         BoardChanged(n) => (

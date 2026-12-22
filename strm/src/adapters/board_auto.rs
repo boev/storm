@@ -35,6 +35,54 @@ fn pickup_path(home: &Path) -> PathBuf {
     home.join(".local/state/storm/board/auto/.pickup.lock")
 }
 
+fn hold_path(home: &Path) -> PathBuf {
+    pickup_path(home).with_file_name(".providers-hold")
+}
+
+fn read_hold(home: &Path) -> Option<(u64, u32)> {
+    let bytes = SystemFiles.read(&hold_path(home)).ok()?;
+    let (until, tries) = std::str::from_utf8(&bytes).ok()?.trim().split_once(' ')?;
+    Some((until.parse().ok()?, tries.parse().ok()?))
+}
+
+fn unix_time() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_secs())
+}
+
+/// No provider can work. Wait 1, 2, 4, then 8 hours, so a long outage does not fill the card.
+pub(super) fn hold(home: &Path) -> io::Result<()> {
+    let tries = read_hold(home).map_or(0, |(_, tries)| tries.saturating_add(1).min(3));
+    let until = unix_time() + (3600 << tries);
+    let _ = fs::remove_file(hold_path(home));
+    SystemFiles.replace(
+        &hold_path(home),
+        None,
+        format!("{until} {tries}\n").as_bytes(),
+        0o600,
+    )
+}
+
+pub(super) fn release(home: &Path) {
+    let _ = fs::remove_file(hold_path(home));
+}
+
+pub(super) fn held_minutes(home: &Path) -> Option<u64> {
+    let (until, _) = read_hold(home)?;
+    // A clock change must not hold pickup for longer than the longest wait.
+    let left = until.saturating_sub(unix_time());
+    (1..=8 * 3600).contains(&left).then(|| left.div_ceil(60))
+}
+
+// The timer launches strm directly. An inherited value in a child shell does not match.
+pub(super) fn from_timer() -> bool {
+    std::env::var("SYSTEMD_EXEC_PID")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        == Some(std::process::id())
+}
+
 // Published in claims, so only a digest leaves the machine. The home is included
 // because the pickup lock is per home.
 pub(crate) fn machine(home: &Path) -> u32 {
@@ -65,11 +113,7 @@ pub(crate) fn lock(home: &Path) -> io::Result<Box<dyn SettingsLock>> {
         Err(error) => return Err(error.into()),
     }
     let pid = std::process::id();
-    // The timer launches strm directly. An inherited value in a child shell does not match.
-    let timer = std::env::var("SYSTEMD_EXEC_PID")
-        .ok()
-        .and_then(|value| value.parse::<u32>().ok())
-        == Some(pid);
+    let timer = from_timer();
     // A stamp is diagnostic only. Never write through a pre-existing hard link.
     if let Some(start) = process_start(Path::new("/proc/self")) {
         let mut file = fs::File::from(fd);

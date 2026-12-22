@@ -10,6 +10,8 @@ metadata:
 
 # Using a Storm board
 
+A card is one GitHub issue holding one story. A story with several tasks stays on that one card, as an epic with a checklist.
+
 A board is optional. For a single local task, start `strm ai` without connecting GitHub.
 
 ## Connect only when requested
@@ -44,7 +46,7 @@ trunk-based-dev
 Changes to saved documents or search ranking.
 ```
 
-Replace the example with one observable outcome. Keep drafts in Backlog. Identify sensitive or irreversible actions and get the required approvals separately. Choose skills by exact installed name; no paths or URLs. Storm adds the board and autonomous execution instructions. The example uses `trunk-based-dev` to land on `main`; for ordinary cards select a different eligible workflow instead if the project uses one. Use only one landing workflow. For an epic, list unchecked milestones under `## Journey`; the worker uses the trunk workflow and takes the first unfinished milestone.
+Replace the example with one observable outcome. Keep drafts in Backlog. Identify sensitive or irreversible actions and get the required approvals separately. Choose skills by exact installed name; no paths or URLs. Storm adds the board and autonomous execution instructions. The example uses `trunk-based-dev` to land on `main`; for ordinary cards select a different eligible workflow instead if the project uses one. Use only one landing workflow. For an epic, add the `epic` label and list unchecked milestones under `## Journey`; the worker uses the trunk workflow and takes the first unfinished milestone. For more work after review, add milestones to the same card and apply Ready again.
 
 ## From draft to review
 

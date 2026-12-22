@@ -190,6 +190,10 @@ export default function boardTool(api) {
           const answers = replies.map((reply, index) => reply.status === 'fulfilled' ? reply.value :
             {role: pending[index].agent.name, error: 'Could not start'});
           if (writeFailed()) return text('Writable delegate did not finish safely.', true);
+          for (const [index, answer] of answers.entries()) {
+            const others = roster.get(answer.role).models.filter(({model}) => model !== pending[index].choice.model);
+            if (answer.error && others.length) answer.otherModels = others.map(({model}) => model);
+          }
           for (const answer of answers) if (!answer.error) {
             delegation.completed++;
             if (!delegation.roles.includes(answer.role)) delegation.roles.push(answer.role);
@@ -248,13 +252,20 @@ export default function boardTool(api) {
   api.registerTool({
     name: 'board_shell', label: 'Offline checkout', loadMode: 'essential',
     description: 'Work in the offline, disposable checkout. Load skills via /skills/<name>/SKILL.md. ' +
-      'No host files, network, or Git credentials.',
-    parameters: api.typebox.Type.Object({ command: api.typebox.Type.String({ maxLength: 16000 }) }),
-    async execute(_id, {command}, signal) {
+      'No host files, network, or Git credentials. Commands stop after 600 seconds; set `seconds` for longer ones.',
+    parameters: api.typebox.Type.Object({
+      command: api.typebox.Type.String({ maxLength: 16000 }),
+      seconds: api.typebox.Type.Optional(api.typebox.Type.Integer({ minimum: 1, maximum: 3600 })),
+    }),
+    async execute(_id, {command, seconds = 600}, signal) {
       if (finished) return text('The board session is finished.', true);
       if (writeFailed()) return text('Checkout retention failed; no further writes.', true);
       if (delegating || shells) return text('Finish the active checkout operation first.', true);
-      const args = sandboxArgs(['/usr/bin/bash', '-c', command]);
+      // Stopping inside the sandbox lets it exit cleanly, so the work so far is kept.
+      // `timeout` cannot be process 1 itself; when this bash exits, everything left behind ends too.
+      const args = sandboxArgs(['/usr/bin/bash', '-c', '/usr/bin/timeout -k 5 "$1" /usr/bin/bash -c "$2"; exit $?',
+        'board', String(seconds), command]);
+      const started = Date.now();
       if (writePending) writeFileSync(writePending, '', {flag: 'wx', mode: 0o600});
       return new Promise(resolve => {
         const child = spawn(bwrap, args, {stdio: ['ignore', 'pipe', 'pipe'], env: {}});
@@ -263,7 +274,7 @@ export default function boardTool(api) {
         const parts = [];
         let remaining = 24000;
         let startError = false;
-        const timer = setTimeout(() => child.kill('SIGKILL'), 120000);
+        const timer = setTimeout(() => child.kill('SIGKILL'), (seconds + 30) * 1000);
         function collect(chunk) {
           if (!remaining) return;
           const part = chunk.subarray(0, remaining);
@@ -276,7 +287,7 @@ export default function boardTool(api) {
         child.once('close', async (code, killed) => {
           clearTimeout(timer);
           const output = startError ? 'Offline tool failed to start.' :
-            `Exit ${code ?? killed}\n${Buffer.concat(parts).toString('utf8')}${remaining ? '' : '\n[output truncated]'}`;
+            `${(code === 124 || code === 137) && Date.now() - started >= seconds * 1000 ? `Stopped after ${seconds} seconds` : `Exit ${code ?? killed}`}\n${Buffer.concat(parts).toString('utf8')}${remaining ? '' : '\n[output truncated]'}`;
           try {
             // A killed wrapper does not attest that its PID namespace stopped.
             if (startError || killed || signal?.aborted) {

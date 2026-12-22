@@ -162,6 +162,7 @@ pub(crate) struct Skips {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) enum PickupDecision {
     Paused,
+    Waiting(u64),
     Busy,
     Cancelled,
     Running(u32),
@@ -200,12 +201,39 @@ impl Outcome {
         }
     }
 
+    /// Not the card's fault: it goes back to Ready without counting as a failed run.
+    pub(crate) fn requeued(summary: String) -> Self {
+        Self {
+            state: "requeued".into(),
+            ..Self::blocked(io::Error::other(summary))
+        }
+    }
+
     pub(crate) fn infrastructure_blocked(error: io::Error) -> Self {
         Self {
             infrastructure_failure: true,
             ..Self::blocked(error)
         }
     }
+}
+
+/// Someone changed the story while it ran. Every check happens before a push, so
+/// nothing was published and the card can run again with the new text.
+#[derive(Debug)]
+struct StoryEdited;
+
+impl std::fmt::Display for StoryEdited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The story changed during the run; no further writes")
+    }
+}
+
+impl std::error::Error for StoryEdited {}
+
+fn story_edited(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|error| error.is::<StoryEdited>())
 }
 
 fn cancelled<T>(decide: impl FnOnce(PickupDecision)) -> io::Result<T> {
@@ -317,7 +345,7 @@ impl Board<'_> {
         }
         self.verify()?;
         let cards = self.cards()?;
-        let items = self.items()?;
+        let mut items = self.items()?;
         let focus = focus
             .map(|number| self.focused_scope(&cards, number))
             .transpose()?;
@@ -325,6 +353,7 @@ impl Board<'_> {
         if host.cancelled() {
             return cancelled(decide);
         }
+        self.finish_closed(&cards, &mut items)?;
         if let Some(card) = self.running_card(&cards) {
             let repair = focus.as_ref().is_none_or(|focus| focus.includes(card));
             if repair {
@@ -345,6 +374,12 @@ impl Board<'_> {
         if let Some(item) = self.running_item(&items) {
             decide(PickupDecision::Running(item.number));
             return Ok(format!("running · #{}", item.number));
+        }
+        if let Some(minutes) = host.waiting() {
+            decide(PickupDecision::Waiting(minutes));
+            return Ok(format!(
+                "waiting · no AI provider available · next try in {minutes} min"
+            ));
         }
         let mut next = None;
         let mut skipped = Skips::default();
@@ -506,6 +541,31 @@ impl Board<'_> {
             .find(|item| item.status.as_deref() == Some(self.policy.status(Lane::Running)))
     }
 
+    /// Closing a card ends its run: the worker stops at its next check. Without this the
+    /// closed card would keep the Running status and hold up the queue.
+    fn finish_closed(&self, cards: &[Card], items: &mut [Item]) -> io::Result<()> {
+        let (running, done) = (
+            self.policy.status(Lane::Running),
+            self.policy.status(Lane::Done),
+        );
+        // Two separate checks, so a step that failed is repeated on the next tick.
+        for card in cards.iter().filter(|card| card.closed) {
+            let item = items
+                .iter_mut()
+                .find(|item| item.number == card.number && item.node == card.node)
+                .filter(|item| item.status.as_deref() == Some(running));
+            if let Some(item) = item {
+                github::status(self.remote, &self.context, &item.id, done)?;
+                item.status = Some(done.into());
+            }
+            if self.has_lane(card, Lane::Running) {
+                let label = self.label(Lane::Running)?;
+                github::remove_label(self.remote, &self.context, card.number, label)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Recovers a dead local run. Returns false when another machine owns the claim:
     /// holding our lock says nothing about whether that run is still alive.
     fn interrupted(
@@ -625,11 +685,13 @@ impl Board<'_> {
                 "Only an open work card can move to Running",
             ));
         }
-        let items = self.items()?;
         if self.has_lane(&card, Lane::Running) {
             return Err(io::Error::other("This card is already Running"));
         }
-        if self.cards()?.iter().any(|other| {
+        let cards = self.cards()?;
+        let mut items = self.items()?;
+        self.finish_closed(&cards, &mut items)?;
+        if cards.iter().any(|other| {
             !other.closed && other.number != number && self.has_lane(other, Lane::Running)
         }) || items
             .iter()
@@ -780,7 +842,30 @@ impl Board<'_> {
         github::comment(self.remote, &self.context, card.number, &claim_text)?;
         self.move_card(card, &item, Lane::Running)?;
         let gate = || self.confirm_claim(card, &item, &claim, topic);
-        gate()?;
+        let rerun = || {
+            Outcome::requeued(
+                "The story changed during this run. The next run uses the new text.".into(),
+            )
+        };
+        let give_back = |outcome| {
+            let edited = self.confirm_claim(&self.fresh(card.number)?, &item, &claim, topic)?;
+            self.finish(
+                host,
+                &edited,
+                &item,
+                outcome,
+                (&claim, milestone),
+                comments,
+                topic,
+            )
+        };
+        if let Err(error) = gate() {
+            if story_edited(&error) {
+                decide(PickupDecision::BoardChanged(card.number));
+                return give_back(rerun());
+            }
+            return Err(error);
+        }
         decide(PickupDecision::Picked {
             number: card.number,
             milestone: epic.and_then(Epic::progress),
@@ -827,10 +912,21 @@ impl Board<'_> {
             &announce,
         ) {
             Ok(result) => result,
+            Err(error) if story_edited(&error) => rerun(),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
             Err(error) => Outcome::blocked(error),
         };
-        let fresh = gate()?;
+        let fresh = match gate() {
+            // Judged against the old text, so only a published result still counts.
+            Err(error) if story_edited(&error) => {
+                return give_back(if outcome.landed.is_some() {
+                    outcome
+                } else {
+                    rerun()
+                });
+            }
+            fresh => fresh?,
+        };
         self.finish(
             host,
             &fresh,
@@ -907,8 +1003,6 @@ impl Board<'_> {
         let valid = current == self.context
             && !card.closed
             && card.node == original.node
-            && card.title == original.title
-            && card.body == original.body
             && card.assignees == original.assignees
             && self.policy.lane(&card).ok() == Some(Lane::Running)
             && original
@@ -936,6 +1030,9 @@ impl Board<'_> {
                 "Board changed during the run; no further writes",
             ));
         }
+        if card.title != original.title || card.body != original.body {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, StoryEdited));
+        }
         Ok(card)
     }
 
@@ -951,25 +1048,39 @@ impl Board<'_> {
     ) -> io::Result<()> {
         self.ensure_topic(card, topic)?;
         let mut body_update = None;
-        let (lane, strike) = if let Some(id) = milestone {
+        let (lane, strike) = if outcome.state == "requeued" {
+            (Lane::Ready, false)
+        } else if let Some(id) = milestone {
             if !is_epic(card) {
-                return Err(io::Error::other("Epic label changed; no further writes"));
-            }
-            if let Some(landed) = outcome
+                outcome
+                    .evidence
+                    .push("The epic label was removed during this run".into());
+                let landed = outcome.landed.is_some();
+                (if landed { Lane::Review } else { Lane::Blocked }, false)
+            } else if let Some(landed) = outcome
                 .landed
                 .as_ref()
                 .filter(|_| outcome.state == "success")
             {
-                let epic = Epic::parse(&card.body)?;
-                body_update =
-                    epic.complete(id, landed, &normalized_findings(&outcome.followups))?;
-                let next_body = body_update.as_deref().unwrap_or(&card.body);
-                let lane = if Epic::parse(next_body)?.next().is_some() {
-                    Lane::Ready
-                } else {
-                    Lane::Review
-                };
-                (lane, false)
+                let updated = Epic::parse(&card.body).and_then(|epic| {
+                    let update =
+                        epic.complete(id, landed, &normalized_findings(&outcome.followups))?;
+                    let next = Epic::parse(update.as_deref().unwrap_or(&card.body))?;
+                    Ok((next.next().is_some(), update))
+                });
+                match updated {
+                    Ok((more, update)) => {
+                        body_update = update;
+                        (if more { Lane::Ready } else { Lane::Review }, false)
+                    }
+                    // Published already, so a person decides instead of retrying forever.
+                    Err(error) => {
+                        outcome.evidence.push(format!(
+                            "Published, but not checked off in the story: {error}"
+                        ));
+                        (Lane::Review, false)
+                    }
+                }
             } else if outcome.infrastructure_failure || outcome.state == "question" {
                 (Lane::Blocked, false)
             } else {
@@ -1042,6 +1153,9 @@ impl Board<'_> {
                 text.push_str("\n<!-- strm-epic-blocked -->");
             }
         }
+        if outcome.state == "requeued" {
+            text.push_str("\n<!-- strm-requeued -->");
+        }
         if outcome.infrastructure_failure {
             text.push_str("\n<!-- strm-infrastructure-blocked -->");
         }
@@ -1063,13 +1177,14 @@ impl Board<'_> {
         github::comment(self.remote, &self.context, card.number, &text)?;
         self.ensure_topic(card, topic)?;
         self.move_card(card, item, lane)?;
-        let progress = if outcome.state == "blocked" || lane == Lane::Blocked {
-            BoardProgress::Blocked
-        } else if lane == Lane::Review {
-            BoardProgress::Review
-        } else {
-            BoardProgress::Landed
-        };
+        let progress =
+            if matches!(outcome.state.as_str(), "blocked" | "requeued") || lane == Lane::Blocked {
+                BoardProgress::Blocked
+            } else if lane == Lane::Review {
+                BoardProgress::Review
+            } else {
+                BoardProgress::Landed
+            };
         host.progress(progress, card.number);
         Ok(())
     }
@@ -1275,11 +1390,10 @@ fn reported_lane(comments: &[String], run: &str) -> Option<Lane> {
             && marker(body, "strm-run:").and_then(|seen| seen.split('-').next()) == Some(event)
     })?;
     Some(
-        if marker(report, "strm-milestone:").is_some()
-            && report
-                .lines()
-                .any(|line| line == "<!-- strm-epic-ready -->")
-        {
+        if report.lines().any(|line| {
+            line == "<!-- strm-requeued -->"
+                || line == "<!-- strm-epic-ready -->" && marker(report, "strm-milestone:").is_some()
+        }) {
             Lane::Ready
         } else if report.lines().any(|line| {
             matches!(

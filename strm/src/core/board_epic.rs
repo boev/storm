@@ -223,6 +223,13 @@ impl<'a> Epic<'a> {
         for finding in findings {
             body.push_str(&format!("  - Finding: {finding}{eol}"));
         }
+        // Fold what is done, so a story that lives for weeks stays short to read.
+        let (details, after) = after.split_at(item.end - item.line.end);
+        if !details.trim().is_empty() {
+            body.push_str(&format!(
+                "  <details><summary>Details</summary>{eol}{eol}{details}{eol}  </details>{eol}"
+            ));
+        }
         body.push_str(after);
         if body.len() > 65536 {
             return Err(invalid("Epic body would exceed the issue size limit"));

@@ -27,6 +27,38 @@ const MAX_FRAME: usize = 1024 * 1024;
 const MAX_PROMPT: usize = 4096;
 const POLL: Duration = Duration::from_millis(15);
 
+/// The provider refused the work, so another one may still do it.
+#[derive(Debug)]
+pub(super) struct ProviderDown {
+    reason: &'static str,
+    /// US dollars this attempt had already used, as OMP counts them.
+    pub spent: f64,
+}
+
+impl std::fmt::Display for ProviderDown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.reason)
+    }
+}
+
+impl std::error::Error for ProviderDown {}
+
+impl ProviderDown {
+    // Never repeat the provider's own text: it can name the account.
+    fn from_message(message: &Value, spent: f64) -> Option<Self> {
+        if message["stopReason"] != "error" {
+            return None;
+        }
+        let reason = match message["errorStatus"].as_u64() {
+            Some(401 | 403) => "sign-in was refused",
+            Some(402 | 429) => "usage limit reached",
+            None | Some(408 | 500..) => "provider did not answer",
+            _ => return None,
+        };
+        Some(Self { reason, spent })
+    }
+}
+
 pub(super) fn run(
     mut command: Command,
     seconds: u64,
@@ -265,6 +297,8 @@ fn drive(
     let mut card_done = false;
     let mut operator = None;
     let mut done = false;
+    let mut down = None;
+    let mut spent = 0.0;
     loop {
         let frame = rpc.frame()?;
         if let Some(frame) = frame.as_ref() {
@@ -281,6 +315,11 @@ fn drive(
                 Some("response") if frame["id"] == "card" && frame["success"] != true => {
                     return Err(protocol_error())
                 }
+                Some("message_end") if frame["message"]["role"] == "assistant" => {
+                    let message = &frame["message"];
+                    spent += message["usage"]["cost"]["total"].as_f64().unwrap_or(0.0);
+                    down = ProviderDown::from_message(message, spent);
+                }
                 Some("prompt_result") if frame["id"] == "card" || frame["id"] == "operator" => {
                     if frame["id"] == "card" {
                         card_done = true;
@@ -289,7 +328,10 @@ fn drive(
                         if !*takeover
                             && (frame["agentInvoked"] != true || frame["status"] != "completed")
                         {
-                            return Err(io::Error::other("Automatic card prompt failed"));
+                            return Err(down.take().map_or_else(
+                                || io::Error::other("Automatic card prompt failed"),
+                                io::Error::other,
+                            ));
                         }
                         done = true;
                         if frame["sessionSettled"] == true {

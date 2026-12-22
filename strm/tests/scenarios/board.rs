@@ -78,6 +78,10 @@ if case.startswith('interrupted') and not saved:
         saved.insert(0, '⚡ Storm → reviewer · REPORT ⛔\n<!-- storm-board-report -->\n<!-- strm-run:41 -->\n<!-- strm-strike -->')
 if case == 'worker-cargo-unavailable':
     saved.insert(0, '⚡ Storm → reviewer · REPORT ⛔\n<!-- storm-board-report -->\n<!-- strm-run:41 -->\n<!-- strm-strike -->')
+if case in ('worker-edited', 'worker-edited-blocked', 'worker-provider-down') and prior.count('agent:ready'):
+    ready_id = 43
+else:
+    ready_id = 42
 if case == 'manual':
     labels.append('manual')
 if case == 'needs-owner':
@@ -88,6 +92,10 @@ if worker and (root / 'next-card').exists():
     body = body.replace('Update the fixture.', 'Different card: update the second fixture.')
 if case == 'worker-pinned':
     body += '\n## Publication\nEvidence only\n## Model\nagents: none\n'
+if case in ('worker-edited', 'worker-edited-blocked') and (root / 'worker-started').exists():
+    body += '\n## Not now\nAdded while the card was running.\n'
+if case == 'closed-running':
+    labels = ['agent:running'] if 'removed-running' not in prior else []
 if case == 'worker-model-unavailable':
     body += '\n## Complexity\nNot a routing setting\n## Model\norchestrator: openai-codex/unavailable:high\n'
 if case == 'worker-reviewer-fallback':
@@ -111,7 +119,7 @@ if sibling:
 parents = [{**card, 'number': n, 'node_id': 'N' + str(n), 'body': '', 'labels': [{'name':'epic'}],
             'state': 'closed' if n == 52 else 'open'}
            for n in (50, 51, 52, 53)] if case == 'worker-focused' else []
-if case == 'worker-cancel' and (root / 'worker-started').exists():
+if case == 'closed-running' or case == 'worker-cancel' and (root / 'worker-started').exists():
     card['state'] = 'closed'
 if case == 'worker-cancel-publishing' and 'publishing' in prior:
     card['state'] = 'closed'
@@ -170,7 +178,7 @@ if method == 'GET':
                       'actor': {'login': actor}} for i in range(1 + prior.count('agent:ready'))]])
             raise SystemExit(0)
         fresh_retry = case == 'retry-approval' and (root / 'retry-ready').exists()
-        output([[{'event': 'labeled', 'label': {'name':'agent:ready'}, 'id': 43 if fresh_retry else 42,
+        output([[{'event': 'labeled', 'label': {'name':'agent:ready'}, 'id': 43 if fresh_retry else ready_id,
                   'created_at': '2026-01-03T00:00:00Z' if fresh_retry else '2026-01-01T00:00:00Z',
                   'actor': {'login': actor}}]])
     elif endpoint == repo + '/issues/42/comments?per_page=100':
@@ -255,16 +263,16 @@ elif method == 'POST':
                 'public': False, 'viewerCanUpdate': True, 'owner': {'login': owner}, 'field': {'id': 'F1', 'options': options}}]}}}})
         elif 'query' in query and 'items' in query:
             assert variables['id'] == 'P1'
-            status = {'manual': 'Backlog', 'running': 'Running'}.get(case, 'Running' if case.startswith('interrupted') else 'Ready')
+            status = {'manual': 'Backlog', 'running': 'Running', 'closed-running': 'Running'}.get(case, 'Running' if case.startswith('interrupted') else 'Ready')
             for action in prior:
-                if action in ('ready', 'running', 'review', 'blocked'):
+                if action in ('ready', 'running', 'review', 'blocked', 'done'):
                     status = action.title()
             nodes = [{'id': 'I' + str(card['number']), 'isArchived': False, 'status': {'name': status},
                 'content': {'__typename': 'Issue', 'id': card['node_id'], 'number': card['number'], 'repository': {'nameWithOwner': project_repo}}}]
             output({'data': {'node': {'items': {'pageInfo': page, 'nodes': [] if case == 'idle' else nodes}}}})
         elif 'updateProjectV2ItemFieldValue' in query:
             option = variables['option']
-            assert option in ['ready', 'running', 'review', 'blocked']
+            assert option in ['ready', 'running', 'review', 'blocked', 'done']
             if case == 'worker-cargo-unavailable' and option == 'blocked' and 'blocked-failed' not in prior:
                 write('blocked-failed')
                 raise SystemExit(1)
@@ -1407,7 +1415,12 @@ fn epic_lands_one_milestone_then_blocks_after_two_failures() -> io::Result<()> {
     );
     assert!(after.contains("- [ ] Fail the second item"), "{after}");
     assert_eq!(after.matches("  - Landed `").count(), 1);
-    assert!(after.contains("  - Finding: fixture follow-up"), "{after}");
+    assert!(
+        after.contains(
+            "  - Finding: fixture follow-up\n  <details><summary>Details</summary>\n\n  <!--\n"
+        ) && after.contains("  ```\n\n  </details>\n**Stage 3: Later**"),
+        "{after}"
+    );
     assert!(
         after.contains("<!--\n- [ ] Not a milestone\n-->"),
         "{after}"
@@ -1719,7 +1732,27 @@ fn worker_only_lands_a_reviewed_candidate_that_passes_owner_checks() -> io::Resu
         "worker-host-check-pass",
         "worker-host-check-fail",
         "worker-ambiguous-status",
+        "worker-edited",
+        "worker-edited-blocked",
+        "worker-provider-switch",
+        "worker-provider-down",
     ])
+}
+
+#[test]
+fn closing_a_running_card_frees_the_queue() -> io::Result<()> {
+    let home = fixture()?;
+    fs::write(home.path().join("card-case"), "closed-running")?;
+    for _ in 0..2 {
+        let output = board(&home, "tick")?;
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "idle · 0 ready\n");
+        assert_eq!(
+            fs::read_to_string(home.path().join("writes"))?,
+            "done\nremoved-running\n"
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -1786,6 +1819,19 @@ board:
   required_checks:
     - {repo: fixture/board, cwd: src, argv: [grep, -qx, after, note]}
 "#;
+        let settings = if case.starts_with("worker-provider-") {
+            settings
+                .replace(
+                    "orchestrator: openai-codex/fixture",
+                    "orchestrator: 'openai-codex/fixture,anthropic/fixture'",
+                )
+                .replace(
+                    "project: Test Board",
+                    "project: Test Board\n  max_cost: '1'",
+                )
+        } else {
+            settings.to_owned()
+        };
         let config = root.join("config/storm/storm.yml");
         if host_check {
             let upstream = env!("STRM_REPOSITORY");
@@ -1957,6 +2003,7 @@ description: Isolated test workflow.
                 | "worker-finish-terminal"
                 | "worker-unknown-push"
                 | "worker-host-check-pass"
+                | "worker-provider-switch"
         );
         let writes = fs::read_to_string(root.join("writes"))?;
         let origin = root.join("origin");
@@ -2079,6 +2126,64 @@ description: Isolated test workflow.
             );
             continue;
         }
+        let requeued = "report\nagent:ready\nready\nremoved-running\n";
+        if matches!(case, "worker-edited" | "worker-edited-blocked") {
+            assert!(
+                report.contains("The story changed during this run")
+                    && !report.contains("strm-strike")
+                    && writes.ends_with(requeued),
+                "{report}\n{writes}"
+            );
+            let retry = board(&home, "tick")?;
+            assert!(retry.status.success(), "{retry:?}");
+            let landed = case == "worker-edited";
+            assert_eq!(
+                remote_note(&origin, "main")?.as_deref(),
+                Some(if landed { "after\n" } else { "before\n" })
+            );
+            continue;
+        }
+        if case == "worker-provider-down" {
+            assert!(
+                report
+                    .contains("openai-codex: usage limit reached; anthropic: sign-in was refused")
+                    && !report.contains("private account text")
+                    && !report.contains("strm-strike")
+                    && writes.ends_with(requeued),
+                "{report}\n{writes}"
+            );
+            let timer_tick = || {
+                fixture_command("/usr/bin/bash", &home)
+                    .env(
+                        "PATH",
+                        format!("{}:/usr/bin:/bin", root.join("bin").display()),
+                    )
+                    .args(["-c", "SYSTEMD_EXEC_PID=$$ exec \"$0\" board tick"])
+                    .arg(super::selected_binary())
+                    .output()
+            };
+            let waiting = timer_tick()?;
+            assert_eq!(
+                String::from_utf8_lossy(&waiting.stdout),
+                "waiting · no AI provider available · next try in 60 min\n"
+            );
+            assert_eq!(fs::read_to_string(root.join("writes"))?, writes);
+            // By hand it tries at once, then waits longer.
+            assert!(board(&home, "tick")?.status.success());
+            assert_eq!(
+                fs::read_to_string(root.join("refused"))?,
+                "openai-codex\nanthropic\n".repeat(2)
+            );
+            assert!(String::from_utf8_lossy(&timer_tick()?.stdout).contains("in 120 min"));
+            continue;
+        }
+        if case == "worker-provider-switch" {
+            assert!(
+                report.contains("continued with anthropic/fixture"),
+                "{report}"
+            );
+            assert_eq!(fs::read_to_string(root.join("refused"))?, "openai-codex\n");
+        }
         assert!(
             report.contains("MCP safe-local: loaded"),
             "{case}: {report}"
@@ -2095,6 +2200,7 @@ description: Isolated test workflow.
                 | "worker-focused"
                 | "worker-rebase"
                 | "worker-finish-terminal"
+                | "worker-provider-switch"
                 | "worker-host-check-pass" => None,
                 "worker-mode" | "worker-revert" => Some("before\n"),
                 _ => Some("after\n"),
@@ -2520,6 +2626,19 @@ def finish(item):
     frame("prompt_result", id=item["id"], status="completed", agentInvoked=True, sessionSettled=True)
     assert not sys.stdin.read()
 
+def retain():
+    import time
+    checkpoint = Path(os.environ["STRM_BOARD_CHECKPOINT"])
+    pending = checkpoint.with_suffix(".request")
+    pending.write_text('"fixture-edit"')
+    pending.chmod(0o600)
+    pending.rename(checkpoint)
+    deadline = time.monotonic() + 10
+    ack = checkpoint.with_suffix(".ack")
+    while not ack.exists() and time.monotonic() < deadline:
+        time.sleep(0.025)
+    assert ack.read_text() == '"fixture-edit"'
+
 def write_receipt(path, record):
     fd = os.open(os.environ[path], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as file:
@@ -2540,6 +2659,8 @@ if args[0] == "models":
         models.append({"provider":"openai-codex","selector":"openai-codex/card-pinned"})
     if case == "worker-epic":
         models.append({"provider":"openai-codex","selector":"openai-codex/gpt-6.2-sol"})
+    if case.startswith("worker-provider-"):
+        models.append({"provider":"anthropic","selector":"anthropic/fixture"})
     print(json.dumps({"models": models}))
 elif "config" in args and "get" in args:
     print('{"value":[]}')
@@ -2594,6 +2715,7 @@ elif (root / "card-case").read_text() in ("worker-finish-terminal", "worker-chec
     prompt = start()
     result = subprocess.run(["/usr/bin/node", "--input-type=module", "-e", """
         import { strict as assert } from 'node:assert';
+        import { execFileSync } from 'node:child_process';
         import { pathToFileURL } from 'node:url';
         const { default: boardTool } = await import(pathToFileURL(process.argv[1]));
         const tools = new Map();
@@ -2601,7 +2723,14 @@ elif (root / "card-case").read_text() in ("worker-finish-terminal", "worker-chec
         boardTool({typebox: {Type: schema}, on() {}, registerTool(tool) { tools.set(tool.name, tool); }});
         const shell = command => tools.get('board_shell').execute('fixture', {command});
         const finish = report => tools.get('board_finish').execute('fixture', report);
-        const edit = await shell("test $$ -eq 1 || exit 23; printf 'after\\\\n' > src/note");
+        // A slow command stops, its work is kept, and the checkout stays usable.
+        const slow = await tools.get('board_shell').execute('fixture', {seconds: 1,
+          command: "printf 'draft\\\\n' > src/note; trap '' TERM; echo begun; (setsid sleep 30 &) ; sleep 30; sleep 30"});
+        assert.equal(slow.isError, true);
+        assert.match(slow.content[0].text, /^Stopped after 1 seconds\\nbegun/);
+        assert.equal(String(execFileSync('/usr/bin/git',
+          ['-C', process.env.HOME + '/origin', 'show', 'card/42:src/note'])), 'draft\\n');
+        const edit = await shell("test $(cat /proc/1/comm) = bash || exit 23; printf 'after\\\\n' > src/note");
         assert.equal(edit.isError, false, edit.content[0].text);
         if (process.argv[2] === 'terminal') {
           assert.equal((await finish({state: 'question', recipient: 'project-lead', question: 'Accept?',
@@ -2627,6 +2756,20 @@ else:
     else:
         write_receipt("STRM_BOARD_TOOL_READY", READY)
     prompt = start()
+    provider = args[args.index("--model") + 1].split("/")[0]
+    if case == "worker-provider-down" or case == "worker-provider-switch" and provider == "openai-codex":
+        with (root / "refused").open("a") as log:
+            log.write(provider + "\n")
+        if case == "worker-provider-switch":
+            assert args[args.index("--max-cost") + 1] == "0.666666"
+            (Path(os.environ["STRM_BOARD_CHECKOUT"]) / "src/note").write_text("draft\n")
+            retain()
+        frame("message_end", message={"role":"assistant", "stopReason":"error", "errorMessage":"private account text",
+                                      "usage": {"cost": {"total": 0.25}},
+                                      "errorStatus": 429 if provider == "openai-codex" else 401})
+        frame("prompt_result", id=prompt["id"], status="error", agentInvoked=True, sessionSettled=True)
+        sys.stdin.read()
+        sys.exit(1)
     if case == "worker-epic":
         task = json.loads(Path(os.environ["STRM_BOARD_TASK"]).read_text())["body"]
         first = "Land the first item" in task
@@ -2655,6 +2798,10 @@ else:
         assert (root / "release-worker").exists()
     work = Path(os.environ["STRM_BOARD_CHECKOUT"])
     prior_note = (work / "src/note").read_text() if case == "worker-epic" else None
+    if case == "worker-provider-switch":
+        # The second provider starts from the first one's work, within what is left of $1.
+        assert (work / "src/note").read_text() == "draft\n"
+        assert args[args.index("--max-cost") + 1] == "0.277777"
     if case == "worker-epic" and first:
         assert prior_note == "before\n", prior_note
     assert not list((work / ".git").iterdir()) and not (work / "private").exists()
@@ -2701,17 +2848,7 @@ else:
         (work / "src/note").write_text("before\n")
     if case == "worker-abnormal-exit":
         sys.exit(1)
-    checkpoint = Path(os.environ["STRM_BOARD_CHECKPOINT"])
-    pending = checkpoint.with_suffix(".request")
-    pending.write_text('"fixture-edit"')
-    pending.chmod(0o600)
-    pending.rename(checkpoint)
-    import time
-    deadline = time.monotonic() + 10
-    ack = checkpoint.with_suffix(".ack")
-    while not ack.exists() and time.monotonic() < deadline:
-        time.sleep(0.025)
-    assert ack.read_text() == '"fixture-edit"'
+    retain()
     if case == "worker-takeover":
         operator = request("prompt")
         assert operator["streamingBehavior"] == "steer"
@@ -2720,6 +2857,7 @@ else:
         frame("prompt_result", id=prompt["id"], status="completed", agentInvoked=True, sessionSettled=False)
         prompt = operator
     decisions = {
+        "worker-edited-blocked": ["Review: BLOCKER"],
         "worker-reject": ["**Review:** `bLoCkEr`"],
         "worker-missing-verdict": [],
         "worker-conflicting-verdict": ["Review: AGREE", "Review: BLOCKER"],

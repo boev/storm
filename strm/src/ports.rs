@@ -158,6 +158,10 @@ pub(crate) trait BoardHost {
         false
     }
     fn progress(&self, _phase: BoardProgress, _number: u32) {}
+    /// Minutes until automatic pickup tries its AI providers again.
+    fn waiting(&self) -> Option<u64> {
+        None
+    }
     fn prepare(
         &self,
         card: &crate::core::board::Card,

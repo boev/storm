@@ -7,6 +7,11 @@
 
 - **Boards** now use reviewer and owner roles for questions. After two failed runs, only the repository owner listed on the team can approve a retry. Post `Approve retry` as the entire first line of a new comment. A trusted team member must then reapply Ready. Previous approval wording no longer unlocks a retry.
 - **Two machines, one board:** a check no longer blocks a card that is still running on another computer. If that computer is gone for good, move the card out of Running yourself. Update every machine that runs pickup.
+- **Board runs switch provider.** When the lead model's provider reaches its limit or refuses the sign-in, the run continues on your next model from another provider. If none can work, the card stays Ready without a failed attempt and pickup waits longer between tries.
+- **Editing a card while it runs** sends it back to Ready for a run with the new text. It no longer counts as a failed run.
+- Closing a running card no longer holds up the queue.
+- Board commands may run for 10 minutes, or up to an hour when the agent asks. A command that takes too long no longer blocks the whole card.
+- Finished epic tasks fold their details, so long stories stay readable.
 - **Automatic notes** no longer push conflict markers, leave a checkout in the middle of a rebase, or publish your other unpushed commits. When notes can’t be pushed safely they stay committed locally. Repositories without every configured folder now work.
 - `strm --help` no longer lists `access` and `jobs`, which had no working command.
 - **Workspace guidance** asks agents to follow the project’s own checks, review process and permissions.
