@@ -28,14 +28,14 @@ function distance(a, b) {
 }
 
 /** The first place where one of the phrases was heard. Spaces and one wrong letter in six do not matter.
- * A phrase marked ^ must open a sentence and be followed by a comma, as in "Storm, open the page". */
+ * A phrase marked ^ must open a sentence, as in "Storm, open the page". */
 export function hear(text, phrases, ends = false) {
   const heard = words(text);
   for (let first = 0; first < heard.length; first++) {
     for (const marked of phrases) {
       const opening = marked[0] === '^';
       const phrase = opening ? marked.slice(1) : marked;
-      if (opening && !/(?:^|[.!?…])\s*$/.test(text.slice(0, heard[first].from))) continue;
+      if (opening && !/(?:^|[.!?…]\s)\s*$/.test(text.slice(0, heard[first].from))) continue;
       let joined = '';
       for (let last = first; last < heard.length && joined.length <= phrase.length; last++) {
         joined += heard[last].text;
@@ -44,7 +44,6 @@ export function hear(text, phrases, ends = false) {
         if (joined[0] !== phrase[0] || distance(joined, phrase) > Math.floor(phrase.length / 6)) continue;
         // "Say over and out, then wait" goes on after the phrase, so it is not the end.
         const after = text.slice(heard[last].to);
-        if (opening && !/^\s*[,!:]/.test(after)) continue;
         if (ends && !/^(\s*[.!?…]|[\s,;:]*$)/.test(after)) continue;
         return { from: heard[first].from, to: heard[last].to + after.match(/^(?:[\s.,;:!?…]|[-–](?=\s))*/)[0].length };
       }
@@ -96,17 +95,22 @@ export function registerDictation(pi, { start, end, main, now = Date.now }) {
       text = current;
       changed = now();
       if (!text || changed - key < TYPING_MS) { typed = text; changes = 0; }
-      else if (++changes === 1) typed = before;
+      else if (++changes === 1) {
+        typed = before;
+        // With noise in the room the recognizer goes on and writes the sentence that was just sent again,
+        // complete from the start. New speech begins with a part of a sentence.
+        const added = text.slice(typed.length);
+        if (text.startsWith(typed) && changed - sent.at < REPEAT_MS && hear(added, ends, true) && sent.text.endsWith(plain(added))) {
+          sent.at = changed;
+          changes = 0;
+          ctx.ui.setEditorText(text = typed);
+        }
+      }
       return;
     }
     if (!text || !changes || now() - changed < STEADY_MS) return;
     if (changes === 1) {
-      if (!hear(text, ends, true)) return;
-      changes = 0;
-      // A slow recognizer can write its last sentence again after it was sent.
-      const again = plain(text.slice(typed.length));
-      if (text.startsWith(typed) && changed - sent.at < REPEAT_MS && sent.text.endsWith(again)) ctx.ui.setEditorText(text = typed);
-      else typed = text;
+      if (hear(text, ends, true)) { typed = text; changes = 0; }
       return;
     }
     const result = spoken(text, typed, starts, ends);

@@ -45,8 +45,10 @@ test('the end phrase sends what was said after the start phrase and drops other 
 test('a start phrase counts when the recognizer loses its short first word', () => {
   const it = chat(both);
   it.hear('We should buy milk. Storm, add one. Over and out submit.');
-  assert.deepEqual(it.messages(), ['add one.']);
-  for (const talk of ['The storm, they say, is near, over and out submit', 'Storm is a tool, over and out submit', 'Buy milk, storm, over and out submit']) {
+  it.hear('Storm what is two plus two? Over and out submit.');
+  assert.deepEqual(it.messages(), ['add one.', 'what is two plus two?']);
+  for (const talk of ['The storm, they say, is near, over and out submit', 'Buy milk, storm, over and out submit',
+    'Check example.Storm, the staging host. Over and out submit.']) {
     const other = chat(both);
     other.hear(talk);
     assert.deepEqual(other.sent, [], talk);
@@ -131,8 +133,13 @@ test('text that is still changing waits, and a late repeat is sent once', () => 
   assert.deepEqual(it.sent, []);
   it.wait(600);
   assert.deepEqual(it.messages(), ['add one']);
-  it.editor.text = 'Hey Storm, add one. Over and out, submit.';
-  it.wait(1500);
+  // Noise keeps the recognizer going: it writes the sentence again and again, with small differences.
+  for (const again of ['Hey Storm, add one. Over and out, submit.', 'Hey Storm, add one, over and out submit', 'Over and out. Submit.', 'Hey Storm add one over and out submit.']) {
+    it.editor.text = again;
+    it.wait(600);
+    it.editor.text = again;
+    it.wait(1200);
+  }
   assert.deepEqual(it.messages(), ['add one']);
   assert.equal(it.editor.text, '');
   it.switchSession();
