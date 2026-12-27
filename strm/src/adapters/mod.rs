@@ -32,6 +32,7 @@ mod release_tools;
 pub(crate) mod sessions;
 pub(crate) mod setup;
 mod setup_catalog;
+mod skill_server;
 mod skill_source;
 pub(crate) mod skills;
 pub(crate) mod usage;

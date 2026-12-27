@@ -538,3 +538,421 @@ fn card_lint_resolves_only_installed_skill_names() -> io::Result<()> {
     }
     Ok(())
 }
+#[test]
+fn connected_server_key_is_private_and_catalogue_text_is_safe() -> io::Result<()> {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        os::unix::fs::PermissionsExt,
+        process::Stdio,
+        thread,
+    };
+
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let address = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
+    let server = thread::spawn(move || {
+        for request_index in 0..3 {
+            let (mut stream, _) = listener.accept().expect("test server accepts request");
+            let mut request = Vec::new();
+            let mut byte = [0; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).expect("request header");
+                request.push(byte[0]);
+            }
+            let request = String::from_utf8_lossy(&request);
+            let path = request.lines().next().unwrap_or_default();
+            if request_index == 1 {
+                assert!(path.contains("/v1/key"));
+                assert!(request.contains("Authorization: Bearer synthetic_key_123"));
+                stream.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").expect("key response");
+            } else {
+                assert!(path.contains("/v1/skills"));
+                let body = br#"{"schema":1,"skills":[{"name":"safe-skill","area":"tools","version":"1.0.0","description":"visible\u001b[31mhidden\u001b[0m","scripts":false,"sha256":"x","access":"free","package_sha256":"x"}]}"#;
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).expect("catalogue response headers");
+                stream.write_all(body).expect("catalogue response body");
+            }
+        }
+    });
+
+    let home = TempHome::new();
+    let binary = std::ffi::OsString::from(env!("CARGO_BIN_EXE_strm"));
+    let mut command = fixture_command(&binary, &home)
+        .args(["skills", "connect", &address])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    command
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("stdin missing"))?
+        .write_all(b"synthetic_key_123\n")?;
+    let connected = command.wait_with_output()?;
+    assert_ok(&connected);
+    let config = home.path().join("data/storm/skills-server.json");
+    assert_eq!(fs::metadata(config)?.permissions().mode() & 0o777, 0o600);
+
+    let available = run(&binary, &home, &["skills", "available"])?;
+    assert_ok(&available);
+    let output = String::from_utf8_lossy(&available.stdout);
+    assert!(output.contains("safe-skill") && output.contains("1.0.0") && output.contains("free"));
+    assert!(!output.contains('\u{1b}') && !output.contains("synthetic_key_123"));
+    server
+        .join()
+        .map_err(|_| io::Error::other("test server failed"))?;
+    Ok(())
+}
+fn stored_skill_zip(name: &str) -> Vec<u8> {
+    let path = format!("{name}/SKILL.md");
+    let payload = format!("---\nname: {name}\ndescription: Synthetic server guidance.\nlicense: MIT\n---\n\nOrdinary instructions.\n");
+    let bytes = payload.as_bytes();
+    let mut crc = !0u32;
+    for byte in bytes {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb88320 & (0u32.wrapping_sub(crc & 1)));
+        }
+    }
+    crc = !crc;
+    let mut zip = Vec::new();
+    zip.extend_from_slice(&0x04034b50u32.to_le_bytes());
+    zip.extend_from_slice(&20u16.to_le_bytes());
+    zip.extend_from_slice(&0u16.to_le_bytes());
+    zip.extend_from_slice(&0u16.to_le_bytes());
+    zip.extend_from_slice(&[0; 4]);
+    zip.extend_from_slice(&crc.to_le_bytes());
+    zip.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    zip.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    zip.extend_from_slice(&(path.len() as u16).to_le_bytes());
+    zip.extend_from_slice(&0u16.to_le_bytes());
+    zip.extend_from_slice(path.as_bytes());
+    zip.extend_from_slice(bytes);
+    let central_offset = zip.len() as u32;
+    zip.extend_from_slice(&0x02014b50u32.to_le_bytes());
+    zip.extend_from_slice(&20u16.to_le_bytes());
+    zip.extend_from_slice(&20u16.to_le_bytes());
+    zip.extend_from_slice(&0u16.to_le_bytes());
+    zip.extend_from_slice(&0u16.to_le_bytes());
+    zip.extend_from_slice(&[0; 4]);
+    zip.extend_from_slice(&crc.to_le_bytes());
+    zip.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    zip.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    zip.extend_from_slice(&(path.len() as u16).to_le_bytes());
+    zip.extend_from_slice(&[0; 12]);
+    zip.extend_from_slice(&0u32.to_le_bytes());
+    zip.extend_from_slice(path.as_bytes());
+    let central_size = zip.len() as u32 - central_offset;
+    zip.extend_from_slice(&0x06054b50u32.to_le_bytes());
+    zip.extend_from_slice(&[0; 4]);
+    zip.extend_from_slice(&1u16.to_le_bytes());
+    zip.extend_from_slice(&1u16.to_le_bytes());
+    zip.extend_from_slice(&central_size.to_le_bytes());
+    zip.extend_from_slice(&central_offset.to_le_bytes());
+    zip.extend_from_slice(&0u16.to_le_bytes());
+    zip
+}
+
+#[test]
+fn server_skill_downloads_are_verified_and_staged() -> io::Result<()> {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        process::Stdio,
+        thread,
+    };
+
+    let free_zip = stored_skill_zip("free-skill");
+    let paid_zip = stored_skill_zip("paid-skill");
+    use sha2::Digest;
+    let hash = |bytes: &[u8]| format!("{:x}", sha2::Sha256::digest(bytes));
+    let catalog = format!(
+        r#"{{"schema":1,"skills":[{{"name":"free-skill","area":"tools","version":"1.0.0","description":"free","scripts":false,"sha256":"x","access":"free","package_sha256":"{}"}},{{"name":"paid-skill","area":"tools","version":"1.0.0","description":"paid","scripts":false,"sha256":"x","access":"subscriber","package_sha256":"{}"}}]}}"#,
+        hash(&free_zip),
+        hash(&paid_zip)
+    );
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let address = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
+    let server = thread::spawn(move || {
+        for request_index in 0..6 {
+            let (mut stream, _) = listener.accept().expect("test server accepts request");
+            let mut request = Vec::new();
+            let mut byte = [0; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).expect("request header");
+                request.push(byte[0]);
+            }
+            let request = String::from_utf8_lossy(&request).into_owned();
+            let path = request.lines().next().unwrap_or_default().to_owned();
+            let (status, body): (&str, &[u8]) = if path.contains("/v1/key") {
+                assert!(request.contains("Authorization: Bearer synthetic_key_123"));
+                ("204 No Content", &[])
+            } else if path.contains("/v1/skills/free-skill.zip") {
+                assert!(!request.contains("Authorization:"));
+                ("200 OK", &free_zip)
+            } else if path.contains("/v1/skills/paid-skill.zip") {
+                assert!(request.contains("Authorization: Bearer synthetic_key_123"));
+                ("200 OK", &paid_zip)
+            } else {
+                assert!(path.contains("/v1/skills"));
+                ("200 OK", catalog.as_bytes())
+            };
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .expect("response headers");
+            stream.write_all(body).expect("response body");
+            if request_index == 1 {
+                assert!(path.contains("/v1/key"));
+            }
+        }
+    });
+
+    let home = TempHome::new();
+    let binary = std::ffi::OsString::from(env!("CARGO_BIN_EXE_strm"));
+    let mut command = fixture_command(&binary, &home)
+        .args(["skills", "connect", &address])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    command
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("stdin missing"))?
+        .write_all(b"synthetic_key_123\n")?;
+    let connected = command.wait_with_output()?;
+    assert_ok(&connected);
+    assert!(!String::from_utf8_lossy(&connected.stdout).contains("synthetic_key_123"));
+    let added = run(&binary, &home, &["skills", "add", "free-skill", "--yes"])?;
+    assert_ok(&added);
+    assert!(String::from_utf8_lossy(&added.stderr).contains("Source   Skills server"));
+    assert_ok(&run(
+        &binary,
+        &home,
+        &["skills", "add", "paid-skill", "--yes"],
+    )?);
+    assert!(saved(&home, "free-skill") && saved(&home, "paid-skill"));
+    server
+        .join()
+        .map_err(|_| io::Error::other("test server failed"))?;
+    Ok(())
+}
+#[test]
+fn rejected_key_does_not_save_and_free_connection_needs_no_key() -> io::Result<()> {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        process::Stdio,
+        thread,
+    };
+
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let address = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
+    let server = thread::spawn(move || {
+        for index in 0..3 {
+            let (mut stream, _) = listener.accept().expect("test server accepts request");
+            let mut request = Vec::new();
+            let mut byte = [0; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).expect("request header");
+                request.push(byte[0]);
+            }
+            let request = String::from_utf8_lossy(&request);
+            let path = request.lines().next().unwrap_or_default();
+            let (status, body) = if index % 2 == 0 {
+                assert!(path.contains("/v1/skills"));
+                ("200 OK", br#"{"schema":1,"skills":[]}"#.as_slice())
+            } else {
+                assert!(path.contains("/v1/key"));
+                assert!(request.contains("Authorization: Bearer bad_key_123"));
+                ("401 Unauthorized", b"".as_slice())
+            };
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .expect("response headers");
+            stream.write_all(body).expect("response body");
+        }
+    });
+    let home = TempHome::new();
+    let binary = std::ffi::OsString::from(env!("CARGO_BIN_EXE_strm"));
+    let mut wrong = fixture_command(&binary, &home)
+        .args(["skills", "connect", &address])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    wrong
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("stdin missing"))?
+        .write_all(b"bad_key_123\n")?;
+    let wrong = wrong.wait_with_output()?;
+    assert_rejected(&wrong);
+    let config = home.path().join("data/storm/skills-server.json");
+    assert!(!config.exists());
+    let mut free = fixture_command(&binary, &home)
+        .args(["skills", "connect", &address])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    free.stdin
+        .take()
+        .ok_or_else(|| io::Error::other("stdin missing"))?
+        .write_all(b"\n")?;
+    let free = free.wait_with_output()?;
+    assert_ok(&free);
+    let saved_connection = String::from_utf8_lossy(&fs::read(config)?).into_owned();
+    assert!(saved_connection.contains("null"));
+    assert!(!saved_connection.contains("bad_key_123"));
+    server
+        .join()
+        .map_err(|_| io::Error::other("test server failed"))?;
+    Ok(())
+}
+
+/// Answers every request from `reply` until the test ends and records what was asked.
+fn skills_server(
+    reply: impl Fn(&str) -> (&'static str, Vec<u8>) + Send + 'static,
+) -> io::Result<(String, std::sync::Arc<std::sync::Mutex<Vec<String>>>)> {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    let address = format!("http://127.0.0.1:{}", listener.local_addr()?.port());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut request = Vec::new();
+            let mut byte = [0; 1];
+            while !request.ends_with(b"\r\n\r\n") && stream.read_exact(&mut byte).is_ok() {
+                request.push(byte[0]);
+            }
+            let request = String::from_utf8_lossy(&request).into_owned();
+            let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
+            if let Ok(mut log) = log.lock() {
+                log.push(request);
+            }
+            let (head, body) = reply(&path);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(&body);
+        }
+    });
+    Ok((address, seen))
+}
+
+#[test]
+fn a_skills_server_cannot_save_the_wrong_thing_or_take_the_key() -> io::Result<()> {
+    use sha2::Digest;
+    use std::{io::Write, os::unix::fs::PermissionsExt};
+    let (elsewhere, stolen) = skills_server(|_| ("200 OK", Vec::new()))?;
+    let redirect: &'static str =
+        Box::leak(format!("302 Found\r\nLocation: {elsewhere}/take").into_boxed_str());
+    let (address, _) = skills_server(move |path| {
+        let entry = |name: &str, package: &str| {
+            let hash = format!("{:x}", sha2::Sha256::digest(stored_skill_zip(package)));
+            format!(
+                r#"{{"name":"{name}","version":"1\u001b]0;x\u0007","description":"d","access":"subscriber","package_sha256":"{hash}"}}"#
+            )
+        };
+        match path {
+            "/v1/key" => ("204 No Content", Vec::new()),
+            "/v1/skills" => (
+                "200 OK",
+                format!(
+                    r#"{{"schema":1,"skills":[{},{},{},{},{}]}}"#,
+                    entry("cancelled", "cancelled"),
+                    entry("changed", "changed"),
+                    entry("moved", "moved"),
+                    entry("other-name", "surprise"),
+                    entry("mine", "mine")
+                )
+                .into_bytes(),
+            ),
+            "/v1/skills/cancelled.zip" => ("401 Unauthorized", Vec::new()),
+            "/v1/skills/changed.zip" => ("200 OK", stored_skill_zip("tampered")),
+            "/v1/skills/moved.zip" => (redirect, Vec::new()),
+            "/v1/skills/other-name.zip" => ("200 OK", stored_skill_zip("surprise")),
+            _ => ("404 Not Found", Vec::new()),
+        }
+    })?;
+    let home = TempHome::new();
+    let binary = std::ffi::OsString::from(env!("CARGO_BIN_EXE_strm"));
+    let connect = |key: &[u8]| -> io::Result<std::process::Output> {
+        let mut child = fixture_command(&binary, &home)
+            .args(["skills", "connect", &address])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()?;
+        child.stdin.take().expect("stdin").write_all(key)?;
+        child.wait_with_output()
+    };
+    assert_ok(&connect(b"\n")?);
+    let keyless = run(&binary, &home, &["skills", "add", "mine", "--yes"])?;
+    assert_rejected(&keyless);
+    assert!(String::from_utf8_lossy(&keyless.stderr).contains("needs an API key"));
+
+    let connected = connect(b"synthetic_key_123\n")?;
+    assert_ok(&connected);
+    assert_eq!(connected.stdout, b"Connected to skills server\n");
+    let listed = run(&binary, &home, &["skills", "available"])?;
+    assert_eq!(listed.stdout.iter().filter(|b| **b == b'\n').count(), 5);
+    assert!(!listed.stdout.iter().any(|b| matches!(b, 0x1b | 0x07)));
+    for (name, reason) in [
+        ("cancelled", "subscription ended"),
+        ("changed", "Checksum does not match"),
+        ("moved", "Server unreachable"),
+        ("other-name", "different skill"),
+        ("absent", "No such skill"),
+    ] {
+        let output = run(&binary, &home, &["skills", "add", name, "--yes"])?;
+        assert_rejected(&output);
+        let text = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(text.contains(reason), "{name}: {text}");
+        assert!(!text.contains("synthetic_key_123"));
+        assert!(!saved(&home, name) && !saved(&home, "surprise"));
+    }
+    assert!(stolen.lock().expect("request log").is_empty());
+
+    // A folder of the same name in the current directory is used, not the server.
+    let folder = home.path().join("mine");
+    fs::create_dir(&folder)?;
+    fs::write(
+        folder.join("SKILL.md"),
+        "---\nname: mine\ndescription: My own guidance.\nlicense: MIT\n---\n\nOrdinary instructions.\n",
+    )?;
+    let local = fixture_command(&binary, &home)
+        .args(["skills", "add", "mine", "--yes"])
+        .current_dir(home.path())
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    assert_ok(&local);
+    assert!(String::from_utf8_lossy(&local.stderr).contains("Source   Local"));
+    assert!(saved(&home, "mine"));
+
+    // No input at all keeps the saved key, and a damaged file never shows it.
+    let file = home.path().join("data/storm/skills-server.json");
+    let before = fs::read(&file)?;
+    assert_rejected(&connect(b"")?);
+    assert_eq!(fs::read(&file)?, before);
+    fs::write(&file, b"\"synthetic_key_123\"")?;
+    let damaged = run(&binary, &home, &["skills", "available"])?;
+    assert_rejected(&damaged);
+    assert!(!String::from_utf8_lossy(&damaged.stderr).contains("synthetic_key_123"));
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o620))?;
+    assert_rejected(&run(&binary, &home, &["skills", "disconnect"])?);
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+    assert_ok(&run(&binary, &home, &["skills", "disconnect"])?);
+    assert!(saved(&home, "mine") && !home.path().join("data/storm/skills-server.json").exists());
+    Ok(())
+}

@@ -126,6 +126,10 @@ In **Humanless** mode, Storm can explore alternatives, review its work and repea
 | `strm ai` | Start or resume a coding session. |
 | `strm dash` | Open the local dashboard for sessions, settings and usage. |
 | `strm skills` | List user-saved skills. Open **Skills** in the dashboard for the bundled catalog. |
+| `strm skills connect URL` | Connect an HTTPS skills server, or `http://127.0.0.1` for local testing. |
+| `strm skills available` | List skills offered by the connected server. |
+| `strm skills add NAME` | Stage a listed server skill for normal review and approval. |
+| `strm skills disconnect` | Remove the server connection; saved skills remain. |
 | `strm brain ask "Why did we choose this?"` | Search recorded workspace decisions. |
 | `strm update --check` | Check for a newer release without installing it. |
 | `strm update` | Update a managed installation. Restart your chat to use the new build. |

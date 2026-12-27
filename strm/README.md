@@ -17,6 +17,8 @@ For this repository, configure the board to run `strm/check.sh` offline, includi
 
 `strm skills add SOURCE` checks a folder, ZIP, or public GitHub folder URL. Press `d` for the file list and skill instructions. With no warnings, Enter or `y` saves; `n` rejects. With warnings, Enter rejects. Only the exact override phrase shown in the terminal can save a flagged package. `--yes` works only without warnings. Invalid packages and detected secrets are blocked. These checks look for specific patterns, not proof of authorship or safety.
 
+Connect an HTTPS skills server with `strm skills connect URL`; enter an optional API key at the hidden prompt or provide one line on stdin. Use `strm skills available [--json]` to browse the catalogue, then `strm skills add NAME` to stage a listed skill for the same review and approval process. `strm skills disconnect` removes the connection but keeps saved skills. A file or folder of the same name in the current directory wins over the server; the review shows `Source` as `Skills server` or `Local`. For local testing `http://127.0.0.1` and `http://[::1]` work too.
+
 `strm skills remove NAME` removes a saved skill or collection. OMP reads optional bindings from its separate user `mcp.json`; `strm ai` does not use a workspace MCP file.
 
 ## Linux release

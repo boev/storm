@@ -14,6 +14,7 @@ pub(crate) struct Checked {
 pub(crate) struct Intake {
     pub skills: Vec<Checked>,
     pub collection: Option<String>,
+    pub from_server: bool,
 }
 
 pub(crate) struct Review<'a> {

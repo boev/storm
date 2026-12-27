@@ -1,6 +1,7 @@
 # Storm AI changelog
 
 ## Unreleased
+- **Skills servers.** Connect a skills server with `strm skills connect URL`, browse `strm skills available`, and stage a listed skill with `strm skills add NAME`. Disconnecting removes the connection but keeps saved skills.
 
 - **Send by voice.** While dictating, a phrase of your choice sends the message: `strm config set dictation.end "over and out submit"`. With `dictation.start`, for example `"Hey Storm"`, only what follows it is sent. Both are off by default, and a phrase in typed or pasted text sends nothing. Releases before this one refuse a profile with these settings: run `strm config unset dictation` before going back.
 - **OMP 19.8.14.** Tool calls that a model writes as plain text no longer run by default, because a file or web page can trick a model into writing one. A message you send while the agent works now gets its own answer beside the run; press Enter twice quickly to send it straight to the agent.

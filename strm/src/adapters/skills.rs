@@ -15,7 +15,7 @@ use std::{
 
 use super::{
     files::{self, scratch_name, SystemFiles},
-    launch, omp, skill_source,
+    launch, omp, skill_server, skill_source,
 };
 use crate::{
     core::skill,
@@ -29,6 +29,7 @@ pub(crate) struct Store {
     scratch_root: PathBuf,
     package: PathBuf,
     tools: PathBuf,
+    connection: PathBuf,
 }
 
 pub(crate) fn inventory(location: &super::profile::Location) -> io::Result<serde_json::Value> {
@@ -131,6 +132,7 @@ impl Store {
             scratch_root: data.join(".skill-intake"),
             package,
             tools,
+            connection: data.join("skills-server.json"),
         })
     }
 
@@ -141,6 +143,86 @@ impl Store {
         Ok(Scratch(path))
     }
 
+    pub fn connect(&self, address: &str, key: Option<&str>, replace: bool) -> io::Result<()> {
+        let address = skill_server::address(address)?;
+        if let Some(key) = key {
+            if !skill_server::valid_key(key) {
+                return Err(invalid("Invalid API key"));
+            }
+        }
+        let previous = self.connection_file()?;
+        // A damaged file is replaced; only the key entered now is used.
+        let existing = previous
+            .as_deref()
+            .and_then(|bytes| serde_json::from_slice::<(String, Option<String>)>(bytes).ok());
+        if existing.as_ref().is_some_and(|(old, _)| old != &address) && !replace {
+            return Err(invalid(
+                "A different skills server is already connected; use --replace",
+            ));
+        }
+        skill_server::catalogue(&address)?;
+        if let Some(key) = key {
+            skill_server::check_key(&address, key)?;
+        }
+        let bytes = serde_json::to_vec(&(address, key)).map_err(invalid)?;
+        SystemFiles.replace(&self.connection, previous.as_deref(), &bytes, 0o600)
+    }
+
+    fn connection_file(&self) -> io::Result<Option<Vec<u8>>> {
+        match SystemFiles.read(&self.connection) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(invalid(format!(
+                "Cannot read {}: {error}",
+                self.connection.display()
+            ))),
+        }
+    }
+
+    fn connection(&self) -> io::Result<Option<(String, Option<String>)>> {
+        let Some(bytes) = self.connection_file()? else {
+            return Ok(None);
+        };
+        // Never show the parser's own message: it can quote the key.
+        serde_json::from_slice::<(String, Option<String>)>(&bytes)
+            .ok()
+            .filter(|(address, key)| {
+                skill_server::address(address).is_ok_and(|valid| valid == *address)
+                    && key.as_deref().is_none_or(skill_server::valid_key)
+            })
+            .map(Some)
+            .ok_or_else(|| {
+                invalid("The skills server connection is damaged; run strm skills connect URL")
+            })
+    }
+
+    pub fn disconnect(&self) -> io::Result<()> {
+        if let Some(bytes) = self.connection_file()? {
+            SystemFiles.remove_matching(&self.connection, &bytes)?;
+        }
+        Ok(())
+    }
+
+    pub fn available(&self) -> io::Result<Vec<skill_server::Skill>> {
+        let (address, _) = self
+            .connection()?
+            .ok_or_else(|| invalid("No skills server connected; run strm skills connect URL"))?;
+        skill_server::catalogue(&address)
+    }
+
+    fn server_source(&self, name: &str, scratch: &Path) -> io::Result<Option<PathBuf>> {
+        let Some((address, key)) = self.connection()? else {
+            return Ok(None);
+        };
+        let skill = skill_server::catalogue(&address)?
+            .into_iter()
+            .find(|skill| skill.name == name)
+            .ok_or_else(|| invalid("No such skill"))?;
+        let archive = scratch.join("server.zip");
+        skill_server::package(&address, &skill, key.as_deref(), &archive)?;
+        Ok(Some(archive))
+    }
+
     pub fn stage(&self, source: &str) -> io::Result<Intake> {
         let scanner = SystemFiles
             .read(&self.package.join("lock.json"))
@@ -148,7 +230,24 @@ impl Store {
             .and_then(|bytes| crate::core::yaml::parse_bytes(&bytes).ok())
             .and_then(|lock| launch::auxiliary(&lock, &self.tools, "gitleaks"));
         let scratch = self.scratch()?;
-        let (path, name) = skill_source::stage(source, &scratch.0)?;
+        let local = Path::new(source);
+        let remote = if skill_server::valid_name(source) && !local.exists() {
+            let remote = self.server_source(source, &scratch.0)?;
+            if remote.is_none() {
+                return Err(invalid(
+                    "No such local skill; run strm skills connect URL to use a skills server",
+                ));
+            }
+            remote
+        } else {
+            None
+        };
+        let (path, name) = skill_source::stage(
+            remote
+                .as_ref()
+                .map_or(source, |path| path.to_str().unwrap_or(source)),
+            &scratch.0,
+        )?;
         if let Some(scanner) = scanner {
             let config = scratch.0.join("scan.toml");
             SystemFiles.replace(&config, None, b"[extend]\nuseDefault = true\n", 0o600)?;
@@ -187,10 +286,17 @@ impl Store {
             if name.is_some_and(|name| name != checked.metadata.name) {
                 return Err(invalid("Skill folder name must match frontmatter name"));
             }
+            if remote.is_some() && checked.metadata.name != source {
+                return Err(invalid("The server sent a different skill, nothing saved"));
+            }
             return Ok(Intake {
                 skills: vec![checked],
                 collection: None,
+                from_server: remote.is_some(),
             });
+        }
+        if remote.is_some() {
+            return Err(invalid("The server sent a different skill, nothing saved"));
         }
         let mut skills = Vec::new();
         let mut entries = 0;
@@ -235,6 +341,7 @@ impl Store {
         Ok(Intake {
             skills,
             collection: Some(collection),
+            from_server: false,
         })
     }
 

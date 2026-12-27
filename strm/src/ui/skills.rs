@@ -58,7 +58,12 @@ fn checklist(out: &mut impl Write, review: &Review<'_>, full: bool) -> io::Resul
     {
         writeln!(out, "  Source   GitHub · {repo}")?;
     } else {
-        writeln!(out, "  Source   Local")?;
+        let server = review.intake.from_server;
+        writeln!(
+            out,
+            "  Source   {}",
+            if server { "Skills server" } else { "Local" }
+        )?;
     }
     if review.intake.collection.is_some() {
         writeln!(out, "  Skills   {}", skills.len())?;
