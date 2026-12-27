@@ -25,6 +25,8 @@ const SETTINGS: &[(&str, &str, bool)] = &[
     ("view", "Compact or detailed tool activity in chats.", true),
     ("web.search", "Who may search the web: provider, off or a list of engines.", true),
     ("web.sites", "Websites the agent may open: any or a list of host names.", true),
+    ("dictation.start", "Say this to begin a message while dictating, for example Hey Storm; off takes everything you say.", true),
+    ("dictation.end", "Say this to send the message, for example over and out submit; off keeps it as a draft.", true),
     ("omp.skills.includeSkills", "Load only these skills; empty loads every installed one.", true),
     ("theme", "Storm palette; Dusk is the packaged theme.", true),
     ("packs", "Enabled installed pack names.", true),

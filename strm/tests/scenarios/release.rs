@@ -300,6 +300,7 @@ fn archive(home: &TempHome, version: &str, tools: &ToolSet) -> io::Result<Vec<u8
         "controller/lib/storm.js",
         "controller/lib/storm-decisions.mjs",
         "controller/lib/storm-web.mjs",
+        "controller/lib/storm-dictation.mjs",
         "controller/policies/normal.md",
         "controller/policies/humanless.md",
         "controller/themes/dusk.json",

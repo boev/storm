@@ -549,6 +549,7 @@ fn validate_package(candidate: &Candidate) -> io::Result<Value> {
         "lib/storm.js",
         "lib/storm-decisions.mjs",
         "lib/storm-web.mjs",
+        "lib/storm-dictation.mjs",
         "policies/normal.md",
         "policies/humanless.md",
         "themes/dusk.json",

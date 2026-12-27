@@ -175,6 +175,22 @@ OMP's sharing, live streaming, tool reports, telemetry and image uploads are loc
 
 Turn on **Dictation** in Config, or run `strm config set omp.stt.enabled true`. Restart the chat, hold **Space**, speak and release. The first use downloads a speech model of about 800 MB for 25 European languages. For a smaller one, set `models.dictation` to `local/whisper-base`. Storm refuses cloud speech models. The text goes to your chat model once you send it.
 
+To start and stop with one key press instead of holding Space, add `app.stt.toggle: F9` to `~/.omp/agent/keybindings.yml`.
+
+**Send by voice.** Two phrases are off until you set them, in Config or here:
+
+```sh
+strm config set dictation.end "over and out submit"   # say this to send the message
+strm config set dictation.start "Hey Storm"           # optional: only what follows is sent
+```
+
+Restart the chat, press F9 once and speak: “Hey Storm, open the billing page. Over and out submit.” Storm sends the message about a second after you pause, and you can go straight on with the next one. Without a start phrase, the end phrase works like Enter: it sends everything in the input box, including what you typed before.
+
+- A phrase needs two or more words. If the recognizer spells a name differently each time, list the spellings: `[over charlie, over sharley]`.
+- A phrase that you type or paste sends nothing; it has to be spoken.
+- Let Storm send the message before you press a key or F9. After a key press, what is in the box counts as your own draft.
+- The microphone stays on until you press F9 again. Anyone near it can send a message, and everything it hears appears in the input box.
+
 </details>
 
 <details>

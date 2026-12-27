@@ -252,19 +252,29 @@ impl Tools {
                 "STORM_DEFAULT_MODE",
                 setting(settings, &["setup", "mode"]).unwrap_or("normal"),
             );
-        // Named sites reach the extension; `any` leaves it out.
-        command.env_remove("STORM_WEB_SITES");
-        if let Some(Value::Sequence(sites)) =
-            field(settings, "web").and_then(|web| field(web, "sites"))
-        {
-            let sites: Vec<_> = sites
-                .iter()
-                .filter_map(|site| match site {
-                    Value::String(site) => Some(site.as_str()),
-                    _ => None,
-                })
-                .collect();
-            command.env("STORM_WEB_SITES", sites.join(","));
+        // These lists reach the extension; `any` and `off` leave them out.
+        for (name, group, key) in [
+            ("STORM_WEB_SITES", "web", "sites"),
+            ("STORM_DICTATION_START", "dictation", "start"),
+            ("STORM_DICTATION_END", "dictation", "end"),
+        ] {
+            command.env_remove(name);
+            match field(settings, group).and_then(|group| field(group, key)) {
+                Some(Value::Sequence(items)) => {
+                    let items: Vec<_> = items
+                        .iter()
+                        .filter_map(|item| match item {
+                            Value::String(item) => Some(item.as_str()),
+                            _ => None,
+                        })
+                        .collect();
+                    command.env(name, items.join(","));
+                }
+                Some(Value::String(item)) if !["any", "off"].contains(&item.as_str()) => {
+                    command.env(name, item);
+                }
+                _ => (),
+            }
         }
         for name in [
             "PI_CONFIG_FILES",

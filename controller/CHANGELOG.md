@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Send by voice.** While dictating, a phrase of your choice sends the message: `strm config set dictation.end "over and out submit"`. With `dictation.start`, for example `"Hey Storm"`, only what follows it is sent. Both are off by default, and a phrase in typed or pasted text sends nothing. Releases before this one refuse a profile with these settings: run `strm config unset dictation` before going back.
 - **OMP 19.8.14.** Tool calls that a model writes as plain text no longer run by default, because a file or web page can trick a model into writing one. A message you send while the agent works now gets its own answer beside the run; press Enter twice quickly to send it straight to the agent.
 - **Fewer tools in every chat.** Removed `config_explain`, `config_set` and `config_unset`, which stopped working when `strm config KEY` was removed. Ask the assistant to change a setting as before: it uses the `strm-setup` skill and asks before it applies anything.
 - **Shorter board guide.** `strm-playbook` now covers connecting a board and a first card. The `board` skill, added with a connected board, holds the rules for cards, lanes and retries.

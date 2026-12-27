@@ -531,7 +531,8 @@ const configLabels = {
   [pickupKey]: pickupLabel, 'setup.ask_folder': 'Ask for folder on New session',
   'setup.mode': 'New session mode', 'setup.desktop_icon': 'Desktop icon',
   view: 'Chat activity', 'web.search': 'Web search', 'web.sites': 'Allowed websites',
-  'omp.stt.enabled': 'Dictation', 'omp.skills.includeSkills': 'Allowed skills',
+  'omp.stt.enabled': 'Dictation', 'dictation.start': 'Spoken start phrase', 'dictation.end': 'Spoken send phrase',
+  'omp.skills.includeSkills': 'Allowed skills',
   'update.on_start': 'Startup updates', 'update.check': 'Check for updates',
   'board.repo': 'Repository', 'board.project': 'Project', 'board.max_cost': 'Run limit (USD)',
   'board.safety_ceiling_hours': 'Time limit (hours)', 'omp.task.maxConcurrency': 'Concurrent agents'
@@ -623,7 +624,8 @@ function settingRow(row) {
       if (numeric) control.type = 'number';
       if (structured) control.rows = Math.min(12, Math.max(3, Math.ceil(editor().length / 60)));
       const preview = el('code', '', 'setting-command');
-      const entered = () => structured || numeric ? control.value :
+      const list = () => ['web.search', 'web.sites', 'dictation.start', 'dictation.end'].includes(key) && control.value.trim().startsWith('[');
+      const entered = () => structured || numeric || list() ? control.value :
         key === 'codex_weekly_fallback' && !control.value ? 'null' : JSON.stringify(control.value);
       const update = () => { preview.textContent = configCommand(key, entered(), scope?.value); };
       const reset = () => {

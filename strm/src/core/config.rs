@@ -21,6 +21,7 @@ update: {source: ",
 theme: dusk
 view: compact
 web: {search: provider, sites: any}
+dictation: {start: 'off', end: 'off'}
 setup: {}
 workspaces: {}
 packs: []
@@ -43,7 +44,7 @@ pub(crate) const OMP_FEATURES: &[(&str, &str, bool)] = &[
 ];
 
 const VOICE_MOVED: &str =
-    "Storm voice was removed. Set omp.stt.enabled to true, restart the chat and hold Space to dictate";
+    "Storm voice was removed. Set omp.stt.enabled to true, restart the chat and hold Space to dictate. Spoken phrases are now dictation.start and dictation.end";
 
 #[derive(Debug)]
 pub enum ConfigError {
@@ -277,6 +278,7 @@ fn check_workspace_key(key: &str) -> Result<(), ConfigError> {
     const USER_ONLY: &[&str] = &[
         "claude_code_skills",
         "web",
+        "dictation",
         "board",
         "update",
         "theme",
@@ -586,6 +588,7 @@ fn check_workspace(profile: &Mapping) -> Result<(), ConfigError> {
     for key in [
         "claude_code_skills",
         "web",
+        "dictation",
         "board",
         "update",
         "theme",
@@ -764,8 +767,6 @@ fn normalize_update(
 }
 
 fn validate_workspaces(result: &Mapping, context: &Context<'_>) -> Result<(), ConfigError> {
-    const USER_ONLY: &str =
-        "claude_code_skills web board update theme view setup workspaces packs note_folders";
     let message = "workspaces must map absolute paths to workspace settings";
     for (path, value) in section(result, "workspaces")
         .map_err(|_| invalid(message))?
@@ -774,16 +775,7 @@ fn validate_workspaces(result: &Mapping, context: &Context<'_>) -> Result<(), Co
         let settings = map(value)
             .filter(|_| path.starts_with('/') && !controls(path))
             .ok_or_else(|| invalid(message))?;
-        if let Some(key) = USER_ONLY.split(' ').find(|key| settings.contains_key(key)) {
-            return Err(invalid(format!(
-                "Configure {key} in the user Storm profile, not the workspace"
-            )));
-        }
-        if at(settings, "omp.advisor.enabled").is_some() {
-            return Err(invalid(
-                "Configure omp.advisor.enabled in the user Storm profile, not --workspace",
-            ));
-        }
+        check_workspace(settings)?;
         let mut profile = settings.clone();
         profile.set_default("version", Value::Integer("1".into()));
         validate(profile, context)?;
@@ -1057,6 +1049,21 @@ mod tests {
         let home = Path::new("/tmp/storm-home");
         let root = Path::new("/tmp/workspace");
         for (input, valid) in [
+            (
+                "dictation: {start: Hey Storm, end: over and out submit}",
+                true,
+            ),
+            ("dictation: {end: [over charlie, over sharley]}", true),
+            ("dictation: {start: off, end: край изпрати}", true),
+            ("dictation: {end: 'over  and out'}", true),
+            (
+                "workspaces: {/tmp/workspace: {dictation: {end: over and out}}}",
+                false,
+            ),
+            ("dictation: {end: submit}", false),
+            ("dictation: {end: []}", false),
+            ("dictation: {end: 'over, out'}", false),
+            ("dictation: {stop: over and out}", false),
             ("web: {search: off}", true),
             ("web: {search: [brave, kagi]}", true),
             ("web: {search: []}", false),

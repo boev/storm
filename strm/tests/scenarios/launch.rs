@@ -26,7 +26,7 @@ case "$1" in
  models) if [ -n "$FIXTURE_MODELS" ]; then printf '%s\n' "$FIXTURE_MODELS"; else printf '{"models":[]}\n'; fi;;
  session) printf '{"held":[],"unknown":[]}\n';;
  --cwd)
-  printf 'pid=%s\ncwd=%s\nresuming=%s\nsites=%s\nrunning_version=%s\nrunning_omp=%s\n' "$$" "$PWD" "$STORM_RESUMING" "$STORM_WEB_SITES" "$STORM_RUNNING_VERSION" "$STORM_RUNNING_OMP"
+  printf 'pid=%s\ncwd=%s\nresuming=%s\nsites=%s\nphrases=%s|%s\nrunning_version=%s\nrunning_omp=%s\n' "$$" "$PWD" "$STORM_RESUMING" "$STORM_WEB_SITES" "${STORM_DICTATION_START-unset}" "$STORM_DICTATION_END" "$STORM_RUNNING_VERSION" "$STORM_RUNNING_OMP"
   [ -z "$STORM_RESUME_GUARD" ] || printf '%s' "$STORM_RESUME_GUARD" | "$STRM_RESUME_VERIFY_BIN" __verify-resume || exit 6
   while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -140,6 +140,7 @@ update: {on_start: off}
 dictate: always
 voice: {wake: Hello Atlas, f8: storm}
 web: {sites: [docs.rs, github.com]}
+dictation: {end: [over charlie, over and out]}
 "#,
     )?;
     install_fixture(&home)?;
@@ -152,6 +153,7 @@ web: {sites: [docs.rs, github.com]}
     let child = fixture_command(selected_binary(), &home)
         .current_dir(&project)
         .env("STORM_WEB_SITES", "untrusted.example")
+        .env("STORM_DICTATION_START", "untrusted phrase")
         .args(["ai", "--new"])
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -166,7 +168,7 @@ web: {sites: [docs.rs, github.com]}
     let lines = String::from_utf8_lossy(&output.stdout);
     assert!(
         lines.contains(&format!(
-            "pid={pid}\ncwd={}\nresuming=0\nsites=docs.rs,github.com\nrunning_version={}\nrunning_omp=19.4.8\noverlay\n",
+            "pid={pid}\ncwd={}\nresuming=0\nsites=docs.rs,github.com\nphrases=unset|over charlie,over and out\nrunning_version={}\nrunning_omp=19.4.8\noverlay\n",
             project.display(),
             expected_version
         )),

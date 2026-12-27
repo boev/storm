@@ -11,6 +11,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DecisionLog, decisionSchema, decisionSummary, decisionText, HUMANLESS_POLICY, NORMAL_POLICY } from './storm-decisions.mjs';
 import { siteGuard } from './storm-web.mjs';
+import { registerDictation } from './storm-dictation.mjs';
 
 const ESC = '\x1b[';
 const COLOR = process.env.NO_COLOR === undefined && process.env.TERM !== 'dumb' && Boolean(process.stdout.isTTY);
@@ -821,6 +822,7 @@ export function registerStorm(pi, { exec = execFile, now = Date.now, release = R
   });
   const guard = siteGuard(process.env.STORM_WEB_SITES);
   if (guard) pi.on('tool_call', event => guard(event));
+  if (!board) registerDictation(pi, { start: process.env.STORM_DICTATION_START, end: process.env.STORM_DICTATION_END, main });
   pi.registerCommand('strm', { description: 'Refresh Storm status (alias: /status)', handler: async (args, ctx) => {
     if (!main(ctx) || !ctx.hasUI) return;
     if (args.trim()) return notice(ctx, 'Usage: /strm or /status', 'error');

@@ -52,6 +52,21 @@ pub(super) fn preferences(profile: &Mapping) -> Checked {
         choice(web, "sites", &["any"]) || names("sites", host),
         "web.sites must be any or a list of host names such as [docs.rs, github.com]",
     )?;
+    let dictation = section(profile, "dictation")?;
+    require(
+        only(dictation, &["start", "end"]),
+        "dictation accepts start and end",
+    )?;
+    for key in ["start", "end"] {
+        let value = dictation.get(key);
+        require(
+            text(value).is_some_and(|value| value == "off" || phrase(value))
+                || sequence(value).is_some_and(|items| {
+                    !items.is_empty() && items.iter().all(|item| text(Some(item)).is_some_and(phrase))
+                }),
+            format!("dictation.{key} must be off, a phrase of two or more words such as \"over and out submit\", or a list of such phrases"),
+        )?;
+    }
     require(
         choice(profile, "view", &["compact", "detailed"]),
         "view must be compact or detailed",
@@ -61,6 +76,13 @@ pub(super) fn preferences(profile: &Mapping) -> Checked {
     require(theme == "dusk", format!("cannot load theme '{theme}'"))?;
     let setup = profile.get("setup").and_then(map).is_some_and(valid_setup);
     require(setup, "invalid setup settings in storm.yml")
+}
+
+/// One word would trigger in ordinary sentences, so a spoken phrase needs two.
+fn phrase(value: &str) -> bool {
+    value.len() <= 64
+        && value.split_whitespace().count() >= 2
+        && value.chars().all(|c| c.is_alphanumeric() || c == ' ')
 }
 
 fn host(name: &str) -> bool {
