@@ -47,7 +47,7 @@
 - Reconnect older chats after a device renumbering by confirming the same checkout at the terminal. Chats started in the home folder can now be resumed too.
 - Fresh setups can use OMP’s `/login` and `/model` without first assigning Storm model roles.
 - Linux releases now pin OMP, RTK and Gitleaks per architecture instead of choosing versions during installation.
-- Linux x86-64 and ARM64 builds now pin OMP 19.8.4. `/status` distinguishes the running chat from a replaced launcher. Exit and resume to pick up a new build.
+- `/status` distinguishes the running chat from a replaced launcher. Exit and resume to pick up a new build.
 - Starting with **2.0.1**, each new numbered build advances the last number. Compare `strm --version` with `/status` in an open chat.
 - Older Git-source installations need one update from the new checkout. From the checkout root, run `cargo run --locked --offline --manifest-path strm/Cargo.toml --bin strm -- update`.
 - Saving model settings rebuilds the OMP overlay immediately. Doctor distinguishes a stale overlay from a damaged file.

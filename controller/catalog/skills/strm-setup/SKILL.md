@@ -26,7 +26,7 @@ Use Normal for work that needs the person's input. Humanless lets the agent expl
 ## Assistant-guided changes
 
 1. Identify the requested outcome. Keep unrelated preferences intact. Use the live model list for available providers, roles and sign-in state. Don't infer availability or prices.
-2. Prepare `strm setup plan --json --profile neutral` with just the requested `--want` arguments. For example, `--want 'set:view=detailed'`. For model changes use `--want 'model:ROLE=SELECTOR'` with the actual role and selector. For boards use the [board guide](../strm-playbook/SKILL.md).
+2. Prepare `strm setup plan --json --profile neutral` with just the requested `--want` arguments. For example, `--want 'set:view=detailed'`, or `--want 'unset:view'` to return to the default. For model changes use `--want 'model:ROLE=SELECTOR'` with the actual role and selector. For boards use the [board guide](../strm-playbook/SKILL.md).
 3. Review the saved plan with the person: changed settings, provider and cost implications, sign-in or GitHub actions, unmet requirements and what remains unchanged. Keep authentication in the provider's browser or protected prompt. Don't apply a partial plan.
 4. Get approval for that exact plan and each external action. Then run `strm setup apply` for the reviewed plan. If the plan changed, review it again. `strm setup --yes` initializes defaults; it doesn't apply a plan.
 5. Verify the affected settings and `strm doctor --json`. If interrupted, inspect the result before continuing. `strm setup undo` restores the previous configuration, not sign-ins or external changes.
