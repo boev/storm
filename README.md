@@ -85,7 +85,7 @@ If `strm` is missing in a new terminal, add the `export` line to your shell prof
 <details>
 <summary><strong>Downloads, versions and existing installs</strong></summary>
 
-The installer checks the archive against [SHA256SUMS](https://github.com/boev/storm/releases/latest/download/SHA256SUMS) and downloads pinned versions of OMP, RTK and Gitleaks. Allow about **330 MB** for OMP alone. To pin a [published version](https://github.com/boev/storm/releases), set `STRM_VERSION` to its number without the leading `v` on the `bash` side of the pipe.
+The installer checks the archive against [SHA256SUMS](https://github.com/boev/storm/releases/latest/download/SHA256SUMS) and downloads pinned versions of OMP, RTK and Gitleaks. Allow about **390 MB** for OMP alone. To pin a [published version](https://github.com/boev/storm/releases), set `STRM_VERSION` to its number without the leading `v` on the `bash` side of the pipe.
 
 The installer won't overwrite an unrelated `~/.local/bin/strm`. Back up and move aside a standalone binary before installing. For an existing managed release, use `strm update` instead. If verification fails, the current release stays active.
 

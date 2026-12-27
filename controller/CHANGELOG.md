@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **OMP 19.8.14.** Tool calls that a model writes as plain text no longer run by default, because a file or web page can trick a model into writing one. A message you send while the agent works now gets its own answer beside the run; press Enter twice quickly to send it straight to the agent.
 - **Model groups:** the optional Claude 5.6 setup group uses Opus for review and advice and Sonnet for research. Reviewers bypass RTK. `strm models` marks unverified local candidates. The old `free_models` switch no longer adds providers: select providers explicitly.
 - **Doctor** recognizes intact themes from older installations instead of reporting them as damaged.
 
