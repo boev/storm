@@ -3,10 +3,10 @@
   "skills": [
     {
       "name": "strm-playbook",
-      "description": "Set up a Storm board, write and check cards, choose a workflow, run a card and review its result.",
+      "description": "Connect a Storm board, or decide whether one is needed, and run a first card.",
       "category": "storm",
       "tags": ["boards", "workflow", "planning"],
-      "version": "2.0.0",
+      "version": "2.1.0",
       "license": "Apache-2.0"
     },
     {
