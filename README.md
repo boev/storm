@@ -187,6 +187,7 @@ strm config set dictation.start "Hey Storm"           # optional: only what foll
 Restart the chat, press F9 once and speak: “Hey Storm, open the billing page. Over and out submit.” Storm sends the message about a second after you pause, and you can go straight on with the next one. Without a start phrase, the end phrase works like Enter: it sends everything in the input box, including what you typed before.
 
 - A phrase needs two or more words. If the recognizer spells a name differently each time, list the spellings: `[over charlie, over sharley]`.
+- A short first word such as “Hey” is often lost. “Storm, …” at the start of a sentence works too.
 - A phrase that you type or paste sends nothing; it has to be spoken.
 - Let Storm send the message before you press a key or F9. After a key press, what is in the box counts as your own draft.
 - The microphone stays on until you press F9 again. Anyone near it can send a message, and everything it hears appears in the input box.

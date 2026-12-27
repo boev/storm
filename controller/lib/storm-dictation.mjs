@@ -27,11 +27,15 @@ function distance(a, b) {
   return row[b.length];
 }
 
-/** The first place where one of the phrases was heard. Spaces and one wrong letter in six do not matter. */
+/** The first place where one of the phrases was heard. Spaces and one wrong letter in six do not matter.
+ * A phrase marked ^ must open a sentence and be followed by a comma, as in "Storm, open the page". */
 export function hear(text, phrases, ends = false) {
   const heard = words(text);
   for (let first = 0; first < heard.length; first++) {
-    for (const phrase of phrases) {
+    for (const marked of phrases) {
+      const opening = marked[0] === '^';
+      const phrase = opening ? marked.slice(1) : marked;
+      if (opening && !/(?:^|[.!?…])\s*$/.test(text.slice(0, heard[first].from))) continue;
       let joined = '';
       for (let last = first; last < heard.length && joined.length <= phrase.length; last++) {
         joined += heard[last].text;
@@ -40,6 +44,7 @@ export function hear(text, phrases, ends = false) {
         if (joined[0] !== phrase[0] || distance(joined, phrase) > Math.floor(phrase.length / 6)) continue;
         // "Say over and out, then wait" goes on after the phrase, so it is not the end.
         const after = text.slice(heard[last].to);
+        if (opening && !/^\s*[,!:]/.test(after)) continue;
         if (ends && !/^(\s*[.!?…]|[\s,;:]*$)/.test(after)) continue;
         return { from: heard[first].from, to: heard[last].to + after.match(/^(?:[\s.,;:!?…]|[-–](?=\s))*/)[0].length };
       }
@@ -47,9 +52,14 @@ export function hear(text, phrases, ends = false) {
   }
 }
 
-function parse(setting) {
-  return (setting ?? '').split(',').map(phrase => words(phrase).map(word => word.text).join(' ')).filter(Boolean)
-    .flatMap(phrase => [phrase, ...(HEARD_AS.get(phrase) ?? [])]).map(phrase => phrase.replaceAll(' ', ''));
+function parse(setting, start = false) {
+  return (setting ?? '').split(',').map(phrase => words(phrase).map(word => word.text)).filter(phrase => phrase.length)
+    .flatMap(([first, ...rest]) => [
+      [first, ...rest].join(' '),
+      ...(start ? HEARD_AS.get([first, ...rest].join(' ')) ?? [] : []),
+      // The recognizer often loses a short first word such as "Hey".
+      ...(start && first.length <= 3 && rest.length ? [`^${rest.join(' ')}`] : []),
+    ]).map(phrase => phrase.replaceAll(' ', ''));
 }
 
 /** What to send and what stays in the editor. `typed` is the part that did not come from speech. */
@@ -68,7 +78,7 @@ export function spoken(text, typed, starts, ends) {
 }
 
 export function registerDictation(pi, { start, end, main, now = Date.now }) {
-  const starts = parse(start);
+  const starts = parse(start, true);
   const ends = parse(end);
   if (!ends.length) return;
   let text = '';

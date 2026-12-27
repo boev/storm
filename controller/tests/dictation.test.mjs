@@ -42,6 +42,17 @@ test('the end phrase sends what was said after the start phrase and drops other 
   assert.equal(it.editor.text, '');
 });
 
+test('a start phrase counts when the recognizer loses its short first word', () => {
+  const it = chat(both);
+  it.hear('We should buy milk. Storm, add one. Over and out submit.');
+  assert.deepEqual(it.messages(), ['add one.']);
+  for (const talk of ['The storm, they say, is near, over and out submit', 'Storm is a tool, over and out submit', 'Buy milk, storm, over and out submit']) {
+    const other = chat(both);
+    other.hear(talk);
+    assert.deepEqual(other.sent, [], talk);
+  }
+});
+
 test('without a start phrase everything since F9 is the message', () => {
   const it = chat({ start: '', end: 'over charlie,over sharley' });
   it.type('Look at ');
