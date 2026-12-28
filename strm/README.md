@@ -1,6 +1,6 @@
 # STRM development
 
-From the checkout root, set `STRM_INSTALL_DIR` to a separate directory and run `./install.sh --dev`. That builds the Rust `strm` from the checkout without updating or switching an installed managed launcher. `./strm/check.sh` runs Rust formatting, offline Clippy, and the offline tests. CLI acceptance runs in disposable homes. Config CLI writes are developer tools; users use AI setup or the dashboard for preferences.
+From the checkout root, set `STRM_INSTALL_DIR` to a separate directory and run `./install.sh --dev`. That builds the Rust `strm` from the checkout without updating or switching an installed managed launcher. `./strm/check.sh` runs Rust formatting, offline Clippy, and the offline tests. CLI acceptance runs in disposable homes. The dashboard flows drive a real Chromium browser; without one they are skipped, or set `STRM_BROWSER`. `./strm/coverage.sh` runs the same checks and reports how many Rust lines they run. Config CLI writes are developer tools; users use AI setup or the dashboard for preferences.
 
 Before committing a new numbered build, run `bash strm/build-version.sh next` from the checkout root. Commit the patch number in `strm/Cargo.toml`, `strm/Cargo.lock` and `controller/lock.json` with the change. Clean development builds and release packages check the increment against the first parent (Git depth ≥ 2). Rebuilding that commit keeps its number. Dirty builds are for isolated testing only.
 

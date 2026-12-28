@@ -99,10 +99,10 @@ fn post(port: u16, path: &str, headers: &str, origin: &str, body: &str) -> io::R
 fn a_taken_default_port_moves_the_dashboard_to_a_free_one() -> io::Result<()> {
     let home = TempHome::new();
     let binary = OsString::from(env!("CARGO_BIN_EXE_strm"));
-    // Whoever holds the port, this test or another program, is not this dashboard.
     let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 7876));
     let (_dashboard, port, origin, code) = start_dashboard_with(&binary, &home, &[])?;
-    assert!((7877..=7895).contains(&port));
+    // Another test may hold the port instead and release it at any time.
+    assert!((7876 + u16::from(other.is_ok())..=7895).contains(&port));
     drop(other);
     let again = fixture_command(&binary, &home).arg("dash").output()?;
     assert!(again.status.success());
@@ -547,7 +547,7 @@ impl Session {
     }
 }
 
-fn install_model_catalog(home: &TempHome) -> io::Result<()> {
+pub(super) fn install_model_catalog(home: &TempHome) -> io::Result<()> {
     super::fixture_tool(
         &home.path().join("data/storm/tools/omp/19.8.14/omp"),
         r#"#!/bin/sh

@@ -7,8 +7,8 @@ const STEADY_MS = 1000; // OMP rewrites its preview while you speak. Act only on
 const TYPING_MS = 400;
 const REPEAT_MS = 2000;
 const NOT_A_KEY = /^\x1b\[(?:[IO]$|<)/; // Window focus and mouse reports.
-// The recognizer often writes the usual start phrase like this.
-const HEARD_AS = new Map([['hey storm', ['haze storm', 'hey stone', 'hey store', 'hi storm', 'k storm']]]);
+// The recognizer or you may say the usual start phrase like this. Closer variants need no entry.
+const HEARD_AS = new Map([['hey storm', ['^haze storm', '^hello storm', '^k storm', '^okay storm']]]);
 
 const words = text => [...text.matchAll(/[\p{Alphabetic}\p{N}]+/gu)]
   .map(match => ({ text: match[0].toLowerCase(), from: match.index, to: match.index + match[0].length }));
@@ -27,28 +27,38 @@ function distance(a, b) {
   return row[b.length];
 }
 
-/** The first place where one of the phrases was heard. Spaces and one wrong letter in six do not matter.
- * A phrase marked ^ must open a sentence, as in "Storm, open the page". */
+/** The first place where something like one of the phrases was heard. Spaces, punctuation and one wrong letter
+ * in four do not matter. A start phrase that is not exact, or is marked ^, must open a sentence: "regarding
+ * Haystorm" is no start. */
 export function hear(text, phrases, ends = false) {
   const heard = words(text);
-  for (let first = 0; first < heard.length; first++) {
+  let best;
+  // A place that overlaps the first one can fit better: "one over and out submit" ends after "one".
+  for (let first = 0; first < heard.length && !(heard[first].from >= best?.to); first++) {
+    const opens = /(?:^|[.!?…]\s)\s*$/.test(text.slice(Math.max(0, heard[first].from - 9), heard[first].from));
     for (const marked of phrases) {
-      const opening = marked[0] === '^';
-      const phrase = opening ? marked.slice(1) : marked;
-      if (opening && !/(?:^|[.!?…]\s)\s*$/.test(text.slice(0, heard[first].from))) continue;
+      const phrase = marked.replace('^', '');
+      if (phrase !== marked && !opens) continue;
+      const slack = phrase.length < 6 ? 0 : Math.floor(phrase.length / 4);
+      // "On hover and submit" lacks a word of "over and out submit".
+      const shortest = phrase.length - (ends ? Math.min(slack, 1) : slack);
       let joined = '';
-      for (let last = first; last < heard.length && joined.length <= phrase.length; last++) {
+      for (let last = first; last < heard.length; last++) {
         joined += heard[last].text;
+        if (joined.length > phrase.length + slack) break;
         // "Haystorm" may begin a message. A single word never sends one.
-        if (ends && last === first) continue;
-        if (joined[0] !== phrase[0] || distance(joined, phrase) > Math.floor(phrase.length / 6)) continue;
+        if (joined.length < shortest || (ends && last === first)) continue;
+        const wrong = joined === phrase ? 0 : distance(joined, phrase);
+        if (wrong > slack || wrong >= best?.wrong) continue;
+        if (!ends && wrong && (!opens || joined[0] !== phrase[0])) continue;
         // "Say over and out, then wait" goes on after the phrase, so it is not the end.
         const after = text.slice(heard[last].to);
         if (ends && !/^(\s*[.!?…]|[\s,;:]*$)/.test(after)) continue;
-        return { from: heard[first].from, to: heard[last].to + after.match(/^(?:[\s.,;:!?…]|[-–](?=\s))*/)[0].length };
+        best = { wrong, from: heard[first].from, to: heard[last].to + after.match(/^(?:[\s.,;:!?…]|[-–](?=\s))*/)[0].length };
       }
     }
   }
+  return best;
 }
 
 function parse(setting, start = false) {
@@ -66,14 +76,16 @@ export function spoken(text, typed, starts, ends) {
   // Speech was put inside your own text: leave it to you.
   if (!text.startsWith(typed)) return;
   const speech = text.slice(typed.length);
-  const start = starts.length ? hear(speech, starts) : { to: 0 };
-  if (!start) return;
-  const end = hear(speech.slice(start.to), ends, true);
+  const end = hear(speech, ends, true);
   if (!end) return;
-  const said = speech.slice(start.to, start.to + end.from).replace(/(?:[\s,;:]|\s[-–])+$/, '');
-  const left = speech.slice(start.to + end.to);
+  const said = speech.slice(0, end.from).replace(/(?:[\s,;:]|\s[-–])+$/, '');
+  const left = speech.slice(end.to);
   // Without a start phrase the end phrase does what Enter does: it sends the whole draft.
-  return starts.length ? { message: said.trim(), left: typed + left } : { message: (typed + said).trim(), left };
+  if (!starts.length) return { message: (typed + said).trim(), left };
+  // A start phrase leaves out earlier talk. If it was not heard, or nothing follows it, send all that was said.
+  const start = hear(said, starts);
+  const message = start ? said.slice(start.to).trim() || said.slice(0, start.from) && said : said;
+  return { message: message.trim(), left: typed + left };
 }
 
 export function registerDictation(pi, { start, end, main, now = Date.now }) {
@@ -84,6 +96,7 @@ export function registerDictation(pi, { start, end, main, now = Date.now }) {
   let typed = '';
   let changed = 0;
   let changes = 0; // Without a key press since the last one.
+  let heardAt; // The change that was already searched for the phrases.
   let key = -Infinity;
   let sent = { text: '', at: -Infinity };
   let timer;
@@ -113,6 +126,8 @@ export function registerDictation(pi, { start, end, main, now = Date.now }) {
       if (hear(text, ends, true)) { typed = text; changes = 0; }
       return;
     }
+    if (heardAt === changed) return;
+    heardAt = changed;
     const result = spoken(text, typed, starts, ends);
     if (!result) return;
     sent = { text: plain(text), at: now() };

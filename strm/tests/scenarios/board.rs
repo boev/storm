@@ -1144,6 +1144,7 @@ description: Isolated test workflow.
     command.args(["board", "tick"]);
     command
         .env_clear()
+        .envs(super::coverage_output())
         .env("HOME", root)
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("XDG_DATA_HOME", root.join("data"))
@@ -1719,34 +1720,45 @@ finally:
         .output()
 }
 
-#[test]
-fn worker_only_lands_a_reviewed_candidate_that_passes_owner_checks() -> io::Result<()> {
-    worker_cases(&[
-        "worker-approve",
-        "worker-takeover",
-        "worker-unknown-push",
-        "worker-unconfirmed-push",
-        "worker-cancel-publishing",
-        "worker-abnormal-exit",
-        "worker-finish-terminal",
-        "worker-rebase",
-        "worker-revert",
-        "worker-reject",
-        "worker-missing-verdict",
-        "worker-conflicting-verdict",
-        "worker-cancel",
-        "worker-checkpoint-kill",
-        "worker-mode",
-        "worker-check-fail",
-        "worker-check-tamper",
-        "worker-host-check-pass",
-        "worker-host-check-fail",
-        "worker-ambiguous-status",
-        "worker-edited",
-        "worker-edited-blocked",
-        "worker-provider-switch",
-        "worker-provider-down",
-    ])
+/// One test per story, so they run side by side and a failure names the story.
+macro_rules! worker_stories {
+    ($($name:ident: $case:literal,)*) => {
+        mod worker_only_lands_a_reviewed_candidate_that_passes_owner_checks {
+            $(
+                #[test]
+                fn $name() -> std::io::Result<()> {
+                    super::worker_cases(&[$case])
+                }
+            )*
+        }
+    };
+}
+
+worker_stories! {
+    approve: "worker-approve",
+    takeover: "worker-takeover",
+    unknown_push: "worker-unknown-push",
+    unconfirmed_push: "worker-unconfirmed-push",
+    cancel_publishing: "worker-cancel-publishing",
+    abnormal_exit: "worker-abnormal-exit",
+    finish_terminal: "worker-finish-terminal",
+    rebase: "worker-rebase",
+    revert: "worker-revert",
+    reject: "worker-reject",
+    missing_verdict: "worker-missing-verdict",
+    conflicting_verdict: "worker-conflicting-verdict",
+    cancel: "worker-cancel",
+    checkpoint_kill: "worker-checkpoint-kill",
+    mode: "worker-mode",
+    check_fail: "worker-check-fail",
+    check_tamper: "worker-check-tamper",
+    host_check_pass: "worker-host-check-pass",
+    host_check_fail: "worker-host-check-fail",
+    ambiguous_status: "worker-ambiguous-status",
+    edited: "worker-edited",
+    edited_blocked: "worker-edited-blocked",
+    provider_switch: "worker-provider-switch",
+    provider_down: "worker-provider-down",
 }
 
 #[test]
@@ -1946,6 +1958,7 @@ description: Isolated test workflow.
         let mut command = board_command(&home, "tick");
         command
             .env_clear()
+            .envs(super::coverage_output())
             .env("HOME", root)
             .env("XDG_CONFIG_HOME", root.join("config"))
             .env("XDG_DATA_HOME", root.join("data"))

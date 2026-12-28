@@ -3,6 +3,9 @@ mod board;
 #[path = "scenarios/brain.rs"]
 mod brain;
 #[cfg(test)]
+#[path = "scenarios/browser.rs"]
+mod browser;
+#[cfg(test)]
 #[path = "scenarios/config_reconcile.rs"]
 mod config_reconcile;
 #[path = "scenarios/dash.rs"]
@@ -81,6 +84,11 @@ fn run_cli(binary: &OsString, home: &TempHome, arguments: &[&str]) -> Output {
         .unwrap_or_else(|error| panic!("run selected STRM_BIN {:?}: {error}", binary))
 }
 
+/// Where coverage.sh collects what a started strm ran; nothing in a normal run.
+fn coverage_output() -> Option<(&'static str, OsString)> {
+    env::var_os("LLVM_PROFILE_FILE").map(|path| ("LLVM_PROFILE_FILE", path))
+}
+
 fn fixture_command(binary: impl AsRef<std::ffi::OsStr>, home: &TempHome) -> Command {
     let mut command = Command::new(binary);
     let cargo = env::var_os("CARGO_HOME").map(PathBuf::from).or_else(|| {
@@ -96,6 +104,7 @@ fn fixture_command(binary: impl AsRef<std::ffi::OsStr>, home: &TempHome) -> Comm
         command.env("TMPDIR", temporary);
     }
     command
+        .envs(coverage_output())
         .current_dir(home.path())
         .env("PATH", "/usr/bin:/bin")
         .env("GIT_CONFIG_NOSYSTEM", "1")

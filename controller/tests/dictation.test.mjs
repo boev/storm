@@ -47,11 +47,36 @@ test('a start phrase counts when the recognizer loses its short first word', () 
   it.hear('We should buy milk. Storm, add one. Over and out submit.');
   it.hear('Storm what is two plus two? Over and out submit.');
   assert.deepEqual(it.messages(), ['add one.', 'what is two plus two?']);
-  for (const talk of ['The storm, they say, is near, over and out submit', 'Buy milk, storm, over and out submit',
-    'Check example.Storm, the staging host. Over and out submit.']) {
-    const other = chat(both);
-    other.hear(talk);
-    assert.deepEqual(other.sent, [], talk);
+});
+
+test('a start phrase only has to sound right', () => {
+  for (const start of ['Hey Storm,', 'Haystorm.', 'Hay storm', 'Here Storm.', 'Haze storm', 'Hey stone,', 'Hey Store', 'Hi Storm!', 'Hello Storm,', 'Okay Storm,', 'heystorm']) {
+    const it = chat(both);
+    it.hear(`Buy milk. ${start} add one, over and out submit`);
+    assert.deepEqual(it.messages(), ['add one'], start);
+  }
+});
+
+test('a message is sent complete when no start phrase was heard', () => {
+  for (const said of ['Why did it not submit? Fix that.', 'The storm, they say, is near', 'He restored the page', 'Check example.Storm, the staging host.',
+    'Accept more variants. Also regarding Haystorm, it should count.', 'Please rename it to Hey Storm']) {
+    const it = chat(both);
+    it.hear(`${said} Over and out submit.`);
+    assert.deepEqual(it.messages(), [said]);
+    assert.equal(it.editor.text, '');
+  }
+  const it = chat(both);
+  it.hear('Hey Storm, over and out submit.');
+  assert.deepEqual(it.sent, []);
+});
+
+test('an end phrase only has to sound right, with or without commas', () => {
+  for (const end of ['over and out submit', ', over and out, submit.', '. Over, and out. Submit!', ' over and out to submit', ', over and out summit', ' over end out submit',
+    ' Rover and out submit', ' over and out submit it.', ' over and out some mitt', '. Over and out submit. over and out submit']) {
+    const it = chat(both);
+    it.hear(`Hey Storm, add one ${end}`);
+    it.wait(3000);
+    assert.deepEqual(it.messages().map(text => text.replace(/\W+$/, '')), ['add one'], end);
   }
 });
 
@@ -63,7 +88,7 @@ test('without a start phrase everything since F9 is the message', () => {
 });
 
 test('ordinary sentences do not end a message', () => {
-  for (const said of ['Say over and out submit at the end', 'It is over', 'Go over and submit it', 'over and out',
+  for (const said of ['I will go over and submit.', 'Change it on hover and submit.', 'Fill in the cover and submit.', 'Say over and out submit at the end', 'It is over', 'Go over and submit it', 'over and out',
     'Write the words over and out submit, then explain them.']) {
     const it = chat({ ...both, start: '' });
     it.hear(said);
@@ -122,8 +147,9 @@ test('a typed draft survives a spoken message', () => {
   assert.deepEqual(it.messages(), ['add one']);
   assert.equal(it.editor.text, 'My draft ');
   it.type('says Hey Storm ');
-  it.hear('noise. Over and out submit.');
-  assert.deepEqual(it.messages(), ['add one']);
+  it.hear('Add two. Over and out submit.');
+  assert.deepEqual(it.messages(), ['add one', 'Add two.']);
+  assert.equal(it.editor.text, 'My draft says Hey Storm ');
 });
 
 test('text that is still changing waits, and a late repeat is sent once', () => {

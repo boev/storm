@@ -10,10 +10,13 @@ permissions:
 jobs:
   rust:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    outputs:
+      coverage: ${{ steps.check.outputs.percent }}
+    timeout-minutes: 30
     env:
       RUSTUP_TOOLCHAIN: '1.100.0'
       STRM_BOARD_REQUIRE_HOST_SCENARIOS: '1'
+      STRM_REQUIRE_BROWSER: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -21,7 +24,7 @@ jobs:
           fetch-depth: 2
       - name: Prepare offline builds on the disposable runner
         run: |
-          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy,llvm-tools
           sudo apt-get -qq update
           sudo apt-get -qq install --no-install-recommends bubblewrap nodejs clang lld
           # Sandboxed builds see /usr, not the runner's Rustup home.
@@ -62,12 +65,13 @@ jobs:
             --chdir /source/strm -- /usr/bin/cargo build --locked --offline --release --bin strm
       - name: Check the Storm extension
         run: node --experimental-default-type=module --test controller/tests/*.test.mjs
-      - name: Check CLI and development updates
+      - name: Check CLI, dashboard and development updates
+        id: check
         run: |
           export TMPDIR=$(mktemp -d "$RUNNER_TEMP/strm.XXXXXX")
           trap 'rm -rf -- "$TMPDIR"' EXIT
           export CARGO_TARGET_DIR="$TMPDIR/target"
-          strm/check.sh
+          strm/coverage.sh
           STRM_DEV_BUILD=1 STRM_DEV_DIRTY=0 cargo test --manifest-path strm/Cargo.toml \
             --locked --offline --test cli -- dev_startup_menu start_screen overview_check
       - name: Check provider setup and resume with the pinned engine
@@ -83,3 +87,25 @@ jobs:
             exec runuser -u "$1" -- env HOME="$2" PATH="$3" TMPDIR="$4" CARGO_TARGET_DIR="$4/target" \
               RUSTUP_TOOLCHAIN="$5" bash strm/tests/check-pinned.sh "$4/omp"
           ' -- "$(id -un)" "$HOME" "$PATH" "$work" "$RUSTUP_TOOLCHAIN"
+  # Only this job may write, and it runs no code from the repository.
+  badge:
+    needs: rust
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      COVERAGE: ${{ needs.rust.outputs.coverage }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Publish the coverage badge
+        run: |
+          [[ $COVERAGE =~ ^[0-9]{1,3}$ ]]
+          git init -q -b badges .
+          jq -n --arg message "$COVERAGE%" '{schemaVersion: 1, label: "Rust coverage", $message, color: "7957d5"}' >coverage.json
+          git add coverage.json
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com \
+            commit -qm "Coverage $COVERAGE%"
+          gh auth setup-git
+          git push -q --force "https://github.com/$GITHUB_REPOSITORY.git" badges

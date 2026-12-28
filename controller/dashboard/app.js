@@ -526,6 +526,7 @@ function settingGroup(key) {
   const normalized = String(key || '').toLowerCase();
   if (normalized === 'providers') return 'Providers';
   if (normalized === 'codex_weekly_fallback' || normalized === 'models' || normalized.startsWith('models.')) return 'Models';
+  if (normalized.startsWith('dictation.') || normalized.startsWith('omp.stt.')) return 'Voice';
   if (normalized.startsWith('web.')) return 'Web';
   if (normalized.startsWith('update.')) return 'Update';
   if (normalized === 'board' || normalized.startsWith('board.')) return 'Board';
