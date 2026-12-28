@@ -1,4 +1,4 @@
-use std::{ffi::OsString, io};
+use std::{ffi::OsString, io, ops::RangeInclusive};
 
 use crate::{
     adapters::{dash as http, files::SystemFiles, profile},
@@ -8,20 +8,23 @@ use crate::{
 };
 
 pub(crate) fn execute(args: &[OsString]) -> ResultView {
-    const USAGE: &str = "Usage: strm dash [--port PORT]\nDefault: http://localhost:7876/ · --port 0 picks a free port\n";
-    let (port, status) = match args {
-        [] => (Some(7876), 0),
+    const USAGE: &str = "Usage: strm dash [--port PORT]\nDefault: http://localhost:7876/ or the next free port · --port 0 picks a random one\n";
+    let (ports, status) = match args {
+        [] => (Some(7876..=7895), 0),
         [flag] if flag == "--help" || flag == "-h" => (None, 0),
-        [flag, port] if flag == "--port" => (port.to_str().and_then(|s| s.parse().ok()), 2),
+        [flag, port] if flag == "--port" => {
+            let port = port.to_str().and_then(|s| s.parse().ok());
+            (port.map(|port: u16| port..=port), 2)
+        }
         _ => (None, 2),
     };
-    let Some(port) = port else {
+    let Some(ports) = ports else {
         return ResultView::Report {
             status,
             output: USAGE.into(),
         };
     };
-    match serve(port) {
+    match serve(ports) {
         Ok(()) => ResultView::Report {
             status: 0,
             output: String::new(),
@@ -33,7 +36,7 @@ pub(crate) fn execute(args: &[OsString]) -> ResultView {
     }
 }
 
-fn serve(port: u16) -> io::Result<()> {
+fn serve(ports: RangeInclusive<u16>) -> io::Result<()> {
     let profile = profile::locate()?;
     let location = || Location {
         path: &profile.profile,
@@ -43,7 +46,7 @@ fn serve(port: u16) -> io::Result<()> {
     let css =
         launch_config::dashboard_css().map_err(|error| io::Error::other(error.to_string()))?;
     http::serve(
-        port,
+        ports,
         &profile::state(&profile.home),
         &css,
         || dash::state(&SystemFiles, &location()),

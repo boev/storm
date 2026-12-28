@@ -1,6 +1,7 @@
 use std::fs::File;
 use std::io::{self, IsTerminal, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
+use std::ops::RangeInclusive;
 use std::os::unix::{fs::FileExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -39,7 +40,7 @@ fn bind_loopback(ip: IpAddr, port: u16) -> io::Result<TcpListener> {
         if e.kind() == io::ErrorKind::AddrInUse {
             io::Error::new(
                 e.kind(),
-                format!("Port {port} is in use. If it is an older dashboard, open http://localhost:{port}/ or stop it with Ctrl+C. Otherwise choose another port with strm dash --port PORT."),
+                format!("Port {port} is in use. Choose another with strm dash --port PORT."),
             )
         } else {
             e
@@ -47,29 +48,11 @@ fn bind_loopback(ip: IpAddr, port: u16) -> io::Result<TcpListener> {
     })
 }
 
-pub(crate) fn serve(
-    port: u16,
-    state_dir: &Path,
-    css: &[u8],
-    state: impl Fn() -> String,
-    query: impl Fn(&str, Option<u32>) -> String,
-    set: impl Fn(&str, &str, bool, &str) -> Result<(), String>,
-) -> io::Result<()> {
-    // Browsers may prefer ::1 for localhost. Never direct a login to a port
-    // owned by a different service on the other loopback address.
-    let ipv4 = match bind_loopback(Ipv4Addr::LOCALHOST.into(), port) {
-        Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
-            let code = running_code(&code_path(state_dir, port)).ok_or(error)?;
-            return show_link(&origin(port), &code);
-        }
-        other => other?,
-    };
-    // Nobody can ask again for a port that was picked at random.
-    let code_file = (port != 0)
-        .then(|| hold_code_file(&code_path(state_dir, port)))
-        .flatten();
-    let port = ipv4.local_addr()?.port();
-    let ipv6 = match bind_loopback(Ipv6Addr::LOCALHOST.into(), port) {
+/// Browsers may prefer ::1 for localhost. Never direct a login to a port
+/// owned by a different service on the other loopback address.
+fn listen(port: u16) -> io::Result<(TcpListener, Option<TcpListener>)> {
+    let ipv4 = bind_loopback(Ipv4Addr::LOCALHOST.into(), port)?;
+    let ipv6 = match bind_loopback(Ipv6Addr::LOCALHOST.into(), ipv4.local_addr()?.port()) {
         Ok(listener) => Some(listener),
         Err(e)
             if e.kind() == io::ErrorKind::AddrNotAvailable
@@ -79,6 +62,38 @@ pub(crate) fn serve(
         }
         Err(e) => return Err(e),
     };
+    Ok((ipv4, ipv6))
+}
+
+/// Links to a running dashboard, or serves on the first free port.
+pub(crate) fn serve(
+    ports: RangeInclusive<u16>,
+    state_dir: &Path,
+    css: &[u8],
+    state: impl Fn() -> String,
+    query: impl Fn(&str, Option<u32>) -> String,
+    set: impl Fn(&str, &str, bool, &str) -> Result<(), String>,
+) -> io::Result<()> {
+    // Before any port is taken: a lower one may be free again by now.
+    for port in ports.clone() {
+        if let Some(code) = running_code(&code_path(state_dir, port)) {
+            return show_link(&origin(port), &code);
+        }
+    }
+    let mut port = *ports.start();
+    let (ipv4, ipv6) = loop {
+        match listen(port) {
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse && port < *ports.end() => {
+                port += 1;
+            }
+            other => break other?,
+        }
+    };
+    // Nobody can ask again for a port that was picked at random.
+    let code_file = (port != 0)
+        .then(|| hold_code_file(&code_path(state_dir, port)))
+        .flatten();
+    let port = ipv4.local_addr()?.port();
     let listeners = [Some(ipv4), ipv6];
     let mut sockets: Vec<_> = listeners
         .iter()

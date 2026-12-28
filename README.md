@@ -107,7 +107,7 @@ Choose **New session**. Use `/login` to connect your provider and `/model` to se
 
 ## Dashboard
 
-Run `strm dash`. It opens in your browser. Without one, or over SSH, open the printed link. The link works once. Run `strm dash` again for a new link to the same dashboard.
+Run `strm dash`. It opens in your browser. Without one, or over SSH, open the printed link. The link works once. Run `strm dash` again for a new link to the same dashboard. If another program uses port 7876, Storm takes the next free port.
 
 Open **Config** to review changes. Choose **Show all** to browse defaults.
 

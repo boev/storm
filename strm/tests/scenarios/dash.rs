@@ -47,13 +47,13 @@ fn start_dashboard(
     binary: &OsString,
     home: &TempHome,
 ) -> io::Result<(Dashboard, u16, String, String)> {
-    start_dashboard_on(binary, home, 0)
+    start_dashboard_with(binary, home, &["--port", "0"])
 }
 
-fn start_dashboard_on(
+fn start_dashboard_with(
     binary: &OsString,
     home: &TempHome,
-    port: u16,
+    args: &[&str],
 ) -> io::Result<(Dashboard, u16, String, String)> {
     let mut child = Dashboard(
         fixture_command(binary, home)
@@ -61,7 +61,8 @@ fn start_dashboard_on(
                 "PATH",
                 format!("{}/bin:/usr/bin:/bin", home.path().display()),
             )
-            .args(["dash", "--port", &port.to_string()])
+            .arg("dash")
+            .args(args)
             .stdout(Stdio::piped())
             .spawn()?,
     );
@@ -95,13 +96,32 @@ fn post(port: u16, path: &str, headers: &str, origin: &str, body: &str) -> io::R
 }
 
 #[test]
+fn a_taken_default_port_moves_the_dashboard_to_a_free_one() -> io::Result<()> {
+    let home = TempHome::new();
+    let binary = OsString::from(env!("CARGO_BIN_EXE_strm"));
+    // Whoever holds the port, this test or another program, is not this dashboard.
+    let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 7876));
+    let (_dashboard, port, origin, code) = start_dashboard_with(&binary, &home, &[])?;
+    assert!((7877..=7895).contains(&port));
+    drop(other);
+    let again = fixture_command(&binary, &home).arg("dash").output()?;
+    assert!(again.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&again.stdout).trim_end(),
+        format!("{origin}/#code={code}")
+    );
+    Ok(())
+}
+
+#[test]
 fn a_second_start_links_to_the_running_dashboard() -> io::Result<()> {
     let home = TempHome::new();
     let binary = OsString::from(env!("CARGO_BIN_EXE_strm"));
     let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = free.local_addr()?.port();
     drop(free);
-    let (dashboard, _, origin, first) = start_dashboard_on(&binary, &home, port)?;
+    let (dashboard, _, origin, first) =
+        start_dashboard_with(&binary, &home, &["--port", &port.to_string()])?;
     let host = format!("Host: localhost:{port}\r\n");
     let sign_in = |code: &str| {
         post(port, "/auth", &host, &origin, &format!("token={code}")).map(|r| status(&r))
