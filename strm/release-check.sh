@@ -73,6 +73,36 @@ install_package() {
   cmp "$work/lock.json" "$store/current/lock.json"
 }
 
+# The old release checks the new package with its own rules, so its own installer has to accept it.
+update_public_release() {
+  echo '== Update from the latest public release =='
+  if [[ -n ${STRM_RELEASE_TOOLS:-} ]]; then echo 'SKIP: offline rehearsal'; return; fi
+  local latest old=$work/old home=$work/old-home archive sum version published settings
+  latest=$(sed -n 's/^repository = "\(.*\)"$/\1/p' strm/Cargo.toml)/releases/latest/download
+  version=$(jq -er .version "$work/lock.json")
+  mkdir -p "$old" "$home/.config/storm" "$home/.local/share/storm-next"
+  cp -r -- "$store/tools" "$home/.local/share/storm-next/"
+  curl -fsSL --proto '=https' --max-time 120 -o "$old/SHA256SUMS" "$latest/SHA256SUMS"
+  read -r sum archive < <(grep -E "^[0-9a-f]{64}  strm-ai-[0-9.]+-linux-$arch-musl\.tar\.gz\$" "$old/SHA256SUMS")
+  published=${archive#strm-ai-}
+  published=${published%%-*}
+  if [[ $published == "$version" ]]; then echo "SKIP: $version is already public"; return; fi
+  curl -fsSL --proto '=https' --max-time 300 -o "$old/$archive" "$latest/$archive"
+  (cd "$old" && echo "$sum  $archive" | sha256sum --strict -c - && tar -xzf "$archive" bin/strm)
+  settings=$home/.config/storm/storm.yml
+  printf '# Keep this note\nversion: 1\nupdate: {on_start: off}\nview: detailed\n' > "$settings"
+  cp "$settings" "$old/storm.yml"
+  managed() { (cd "$home" && env -i HOME="$home" PATH="$home/.local/bin:/usr/bin:/bin" "$@"); }
+  managed "$old/bin/strm" __install-archive "$published" "$sum" "$old/$archive" --yes --no-setup
+  managed strm --version | grep -F " $published "
+  managed strm __install-archive "$version" "$(cut -d' ' -f1 "$work"/dist/*.sha256)" \
+    "$(realpath "$work"/dist/*.tar.gz)" --yes --no-setup
+  managed strm --version | grep -F " $version "
+  cmp "$old/storm.yml" "$settings"
+  managed strm config --json | jq -e '.effective.view == "detailed"' >/dev/null
+  managed strm ai --new --dry-run >/dev/null
+}
+
 offline() {
   bwrap --unshare-all --new-session --die-with-parent --clearenv --cap-drop ALL \
     --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
@@ -102,6 +132,7 @@ store=$work/home/.local/share/storm-next
 if [[ $source_checks == yes ]]; then source_journeys; fi
 build_package
 install_package
+update_public_release
 check_journeys
 mkdir -- "$out"
 cp -- "$work"/dist/* "$out/"
