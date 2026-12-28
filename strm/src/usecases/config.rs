@@ -171,6 +171,51 @@ pub(crate) fn set_visible(
     set(files, location, key, value, workspace, Some(&visible)).map(drop)
 }
 
+pub(crate) fn update_visible(
+    files: &dyn Files,
+    location: Location<'_>,
+    update: impl FnOnce(&mut Mapping, &Value) -> Result<(), config::ConfigError>,
+) -> Result<(), ReadError> {
+    let _guard = files
+        .settings_lock(location.path)
+        .map_err(ReadError::Change)?;
+    let (previous, mut profile) = read_raw_profile(files, location.path)?;
+    let effective = config::effective(
+        previous.as_deref().unwrap_or_default(),
+        location.home,
+        location.root,
+    )
+    .map_err(ReadError::Config)?;
+    update(&mut profile, &effective).map_err(ReadError::Config)?;
+    config::explain(
+        &profile,
+        "models",
+        location.path,
+        location.home,
+        location.root,
+        false,
+    )
+    .map_err(ReadError::Config)?;
+    let content = config_format::dump(&profile, &leading_header(previous.as_deref())?);
+    if parse_profile(content.as_bytes(), location.path)
+        .ok()
+        .as_ref()
+        != Some(&profile)
+    {
+        return Err(ReadError::Config(config::ConfigError::Invalid(
+            "Save would change the settings format; edit storm.yml locally".into(),
+        )));
+    }
+    files
+        .replace(
+            location.path,
+            previous.as_deref(),
+            content.as_bytes(),
+            PROFILE_MODE,
+        )
+        .map_err(ReadError::Change)
+}
+
 fn apply_set(
     profile: &mut Mapping,
     root: &Path,

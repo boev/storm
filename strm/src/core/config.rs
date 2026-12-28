@@ -25,7 +25,8 @@ dictation: {start: 'off', end: 'off'}
 setup: {}
 workspaces: {}
 packs: []
-note_folders: []"
+note_folders: []
+local_ai: []"
 );
 const OMP_DEFAULTS: &str = include_str!("../../../controller/defaults.yml");
 const POLICY: &str = include_str!("../../../controller/policy.json");
@@ -127,6 +128,13 @@ pub(crate) fn parse_config_flow(input: &str) -> Result<Value, ConfigError> {
 
 pub(crate) fn validate_profile(profile: &Mapping, home: &Path) -> Result<(), ConfigError> {
     validate_standalone(profile, home, false).map(|_| ())
+}
+pub(crate) fn validate_local_ai(profile: &Mapping) -> Result<(), ConfigError> {
+    if !profile.contains_key("local_ai") || checks::valid_local_ai(profile) {
+        Ok(())
+    } else {
+        Err(invalid(checks::LOCAL_AI_ERROR))
+    }
 }
 
 pub(crate) fn prepare_write(profile: &mut Mapping, home: &Path) -> Result<(), ConfigError> {
@@ -287,6 +295,7 @@ fn check_workspace_key(key: &str) -> Result<(), ConfigError> {
         "workspaces",
         "packs",
         "note_folders",
+        "local_ai",
     ];
     let top = key.split('.').next().unwrap_or_default();
     if USER_ONLY.contains(&top) {
@@ -597,6 +606,7 @@ fn check_workspace(profile: &Mapping) -> Result<(), ConfigError> {
         "workspaces",
         "packs",
         "note_folders",
+        "local_ai",
     ] {
         if profile.contains_key(key) {
             return Err(invalid(format!(
@@ -1029,6 +1039,64 @@ pub(super) fn selector(value: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_ai_settings_accept_only_loopback_servers_and_stay_out_of_omp() {
+        let home = Path::new("/tmp/storm-home");
+        let root = Path::new("/tmp/workspace");
+        let row = "{name: Main, url: 'http://127.0.0.1:8080', runs_on: gpu}";
+        let valid = format!(
+            "local_ai: [{row}, {{name: Routed, url: 'http://127.0.0.1:8080', runs_on: cpu, model: 'main:one'}}]"
+        );
+        let accepted = effective(valid.as_bytes(), home, root).unwrap();
+        let effective_map = map(&accepted).unwrap();
+        assert_eq!(sequence(effective_map.get("local_ai")).unwrap().len(), 2);
+        assert!(at(effective_map, "omp.local_ai").is_none());
+        let workspace = parse_profile(b"local_ai: []").unwrap();
+        assert!(validate_workspace(&workspace, home)
+            .unwrap_err()
+            .to_string()
+            .contains("local_ai"));
+        let error = effective(
+            b"local_ai: [{name: Main, url: 'http://127.0.0.1:8080', runs_on: gpu, model: 'bad model'}]",
+            home,
+            root,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("explicit ports") && error.contains("ASCII letters"));
+        for input in [
+            "local_ai: [{name: Main, url: 'http://example.com:8080', runs_on: gpu}]",
+            "local_ai: [{name: Main, url: 'https://127.0.0.1:8080', runs_on: gpu}]",
+            "local_ai: [{name: Main, url: 'http://user@127.0.0.1:8080', runs_on: gpu}]",
+            "local_ai: [{name: Main, url: 'http://127.0.0.1:8080/model', runs_on: gpu}]",
+            "local_ai: [{name: Main, url: 'http://127.0.0.1:8080?x=y', runs_on: gpu}]",
+            "local_ai: [{name: Same, url: 'http://127.0.0.1:8080', runs_on: gpu}, {name: Same, url: 'http://127.0.0.1:8081', runs_on: cpu}]",
+            "local_ai: [{name: Main, url: 'http://127.0.0.1:8080', runs_on: remote}]",
+            "local_ai: [{name: Main, url: 'http://127.0.0.1:8080'}]",
+            "local_ai: [{name: '', url: 'http://127.0.0.1:8080', runs_on: gpu}]",
+            "local_ai: [{name: Main, url: 'http://127.0.0.1:8080', runs_on: gpu, model: ''}]",
+            "local_ai: [{name: Main, url: 'http://127.0.0.1:8080', runs_on: gpu, model: 'bad model'}]",
+            "local_ai: [{name: Main, url: 'http://127.0.0.1:8080', runs_on: gpu, model: 'a?b'}]",
+        ] {
+            assert!(effective(input.as_bytes(), home, root).is_err(), "{input}");
+        }
+        let long_model = "m".repeat(121);
+        let invalid = format!(
+            "local_ai: [{{name: Main, url: 'http://127.0.0.1:8080', runs_on: gpu, model: '{long_model}'}}]"
+        );
+        assert!(effective(invalid.as_bytes(), home, root).is_err());
+        let nine = (0..9)
+            .map(|i| {
+                format!(
+                    "{{name: S{i}, url: 'http://127.0.0.1:{}', runs_on: cpu}}",
+                    8080 + i
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert!(effective(format!("local_ai: [{nine}]").as_bytes(), home, root).is_err());
+    }
 
     #[test]
     fn retired_voice_settings_never_stop_a_chat() {

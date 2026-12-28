@@ -16,6 +16,9 @@ const AUTH_CSS: &[u8] = concat!(
 .as_bytes();
 const INDEX_HTML: &[u8] = include_bytes!("../../../controller/dashboard/index.html");
 const APP_JS: &[u8] = include_bytes!("../../../controller/dashboard/app.js");
+const LOCAL_AI_MATH_JS: &[u8] = include_bytes!("../../../controller/dashboard/local-ai-math.js");
+const SUBSCRIPTION_AI_JS: &[u8] =
+    include_bytes!("../../../controller/dashboard/subscription-ai.js");
 const APP_CSS: &[u8] = include_bytes!("../../../controller/dashboard/app.css");
 const THEME_CSS: &[u8] = include_bytes!("../../../controller/themes/dashboard.css");
 const ARCHIVO: &[u8] = include_bytes!("../../../controller/themes/archivo-latin.woff2");
@@ -468,6 +471,20 @@ fn handle(
             )
         }
         ("GET", "/app.js") => response(stream, 200, "text/javascript; charset=utf-8", APP_JS, None),
+        ("GET", "/local-ai-math.js") => response(
+            stream,
+            200,
+            "text/javascript; charset=utf-8",
+            LOCAL_AI_MATH_JS,
+            None,
+        ),
+        ("GET", "/subscription-ai.js") => response(
+            stream,
+            200,
+            "text/javascript; charset=utf-8",
+            SUBSCRIPTION_AI_JS,
+            None,
+        ),
         ("GET", "/app.css") => response(stream, 200, "text/css; charset=utf-8", css, None),
         ("GET", "/archivo-latin.woff2") => response(stream, 200, "font/woff2", ARCHIVO, None),
         ("GET", "/mark.svg") => response(stream, 200, "image/svg+xml", MARK, None),
@@ -479,10 +496,18 @@ fn handle(
             state().as_bytes(),
             None,
         ),
+        ("GET", "/api/main-model") => response(
+            stream,
+            200,
+            "application/json; charset=utf-8",
+            query("/api/main-model", None).as_bytes(),
+            None,
+        ),
         (
             "POST",
-            "/api/config" | "/api/update-check" | "/api/usage" | "/api/agents" | "/api/skills"
-            | "/api/sessions" | "/api/automation" | "/api/auto-history",
+            "/api/config" | "/api/update-check" | "/api/usage" | "/api/local-ai"
+            | "/api/main-model" | "/api/agents" | "/api/skills" | "/api/sessions"
+            | "/api/automation" | "/api/auto-history",
         ) => {
             let fields = match form(&request.body) {
                 Ok(fields) => fields,
@@ -497,6 +522,7 @@ fn handle(
                 }
             };
             let config = relative == "/api/config";
+            let main_model = relative == "/api/main-model";
             let get = |key: &str| {
                 fields
                     .iter()
@@ -511,6 +537,8 @@ fn handle(
             if fields.len()
                 != if config {
                     4
+                } else if main_model {
+                    2
                 } else {
                     1 + usize::from(card.is_some())
                 }
@@ -525,6 +553,24 @@ fn handle(
                     br#"{"error":"invalid CSRF token or form"}"#,
                     None,
                 );
+            }
+            if main_model {
+                let Some(selector) = get("selector") else {
+                    return response(
+                        stream,
+                        400,
+                        "application/json",
+                        br#"{"error":"selector required"}"#,
+                        None,
+                    );
+                };
+                return match set("main-model", selector, false) {
+                    Ok(()) => response(stream, 200, "application/json", br#"{"ok":true}"#, None),
+                    Err(error) => {
+                        let body = format!("{{\"error\":{}}}", flow(&Value::String(error), true));
+                        response(stream, 400, "application/json", body.as_bytes(), None)
+                    }
+                };
             }
             if !config {
                 return response(

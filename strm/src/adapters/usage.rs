@@ -24,9 +24,29 @@ pub(crate) fn snapshot(home: &Path) -> io::Result<Value> {
         return Err(io::Error::other("Usage unavailable"));
     }
     let data: Value = serde_json::from_slice(&output.stdout)?;
+    project(&data)
+}
+
+fn project(data: &Value) -> io::Result<Value> {
     let reports = data["reports"]
         .as_array()
         .ok_or_else(|| io::Error::other("Missing reports"))?;
+    let disabled: Vec<_> = data["disabledCredentials"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|account| label(&account["provider"]))
+        .collect();
+    let active: std::collections::BTreeSet<_> = reports
+        .iter()
+        .chain(
+            data["accountsWithoutUsage"]
+                .as_array()
+                .into_iter()
+                .flatten(),
+        )
+        .filter_map(|account| label(&account["provider"]))
+        .collect();
     let mut providers = Vec::new();
     for report in reports.iter().chain(
         data["accountsWithoutUsage"]
@@ -37,13 +57,39 @@ pub(crate) fn snapshot(home: &Path) -> io::Result<Value> {
         let Some(provider) = label(&report["provider"]) else {
             continue;
         };
+        let metadata = &report["metadata"];
+        let plan = label(&metadata["planType"]).or_else(|| label(&metadata["subscriptionPlan"]));
         let windows: Vec<_> = report["limits"]
             .as_array()
             .into_iter()
             .flatten()
             .map(window)
             .collect();
-        providers.push(json!({"provider": provider, "windows": windows}));
+        let expired = !active.contains(provider)
+            && disabled
+                .iter()
+                .any(|value| value.eq_ignore_ascii_case(provider));
+        providers.push(json!({
+            "provider": provider,
+            "plan": plan,
+            "sign_in": if expired { "expired" } else { "signed_in" },
+            "windows": windows
+        }));
+    }
+    for provider in disabled {
+        if providers.iter().any(|account| {
+            account["provider"]
+                .as_str()
+                .is_some_and(|existing| existing.eq_ignore_ascii_case(provider))
+        }) {
+            continue;
+        }
+        providers.push(json!({
+            "provider": provider,
+            "plan": null,
+            "sign_in": "expired",
+            "windows": []
+        }));
     }
     Ok(json!({"providers": providers}))
 }
@@ -84,4 +130,73 @@ fn window(limit: &Value) -> Value {
         .unwrap_or("Quota");
     json!({"label": name, "percent": fraction.filter(|n| *n >= 0.0).map(|n| (100.0 * n).round()),
         "reset": limit["window"]["resetsAt"].as_u64().filter(|t| *t > 0 && *t <= 8_640_000_000_000_000)})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::project;
+
+    #[test]
+    fn snapshot_keeps_plan_and_expiry_without_account_identity() {
+        let data = serde_json::json!({
+            "reports": [{
+                "provider": "anthropic",
+                "metadata": {
+                    "subscriptionPlan": "Max 5x",
+                    "email": "private@example.test",
+                    "accountId": "private-account",
+                    "orgName": "Private Org",
+                    "orgId": "private-org"
+                },
+                "limits": []
+            }],
+            "accountsWithoutUsage": [],
+            "disabledCredentials": [{
+                "provider": "openai-codex",
+                "email": "hidden@example.test",
+                "credentialId": "private-credential"
+            }]
+        });
+        let result = project(&data).unwrap();
+        assert_eq!(result["providers"][0]["plan"], "Max 5x");
+        assert_eq!(result["providers"][0]["sign_in"], "signed_in");
+        assert_eq!(result["providers"][1]["sign_in"], "expired");
+        assert_eq!(result["providers"][1]["provider"], "openai-codex");
+        let text = result.to_string();
+        for private in [
+            "private@example.test",
+            "private-account",
+            "Private Org",
+            "private-org",
+            "hidden@example.test",
+            "private-credential",
+        ] {
+            assert!(!text.contains(private));
+        }
+    }
+
+    #[test]
+    fn disabled_account_does_not_expire_another_active_account() {
+        let data = serde_json::json!({
+            "reports": [{"provider": "anthropic", "metadata": {}, "limits": []}],
+            "accountsWithoutUsage": [],
+            "disabledCredentials": [{"provider": "anthropic"}]
+        });
+        assert_eq!(
+            project(&data).unwrap()["providers"][0]["sign_in"],
+            "signed_in"
+        );
+    }
+
+    #[test]
+    fn plan_labels_use_only_short_safe_metadata() {
+        let data = serde_json::json!({
+            "reports": [{
+                "provider": "openai-codex",
+                "metadata": {"planType": "prolite"},
+                "limits": []
+            }]
+        });
+        assert_eq!(project(&data).unwrap()["providers"][0]["plan"], "prolite");
+    }
 }

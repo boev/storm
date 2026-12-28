@@ -186,7 +186,7 @@ fn model_scope(
     })
 }
 
-pub(super) fn selected_providers(
+pub(crate) fn selected_providers(
     choice: &str,
     models: &Mapping,
 ) -> Result<Option<Vec<String>>, ConfigError> {
@@ -234,6 +234,23 @@ pub(super) fn selected_providers(
     Ok(Some(providers))
 }
 
+pub(crate) fn custom_switch_drops(
+    choice: &str,
+    before: &Mapping,
+    after: &Mapping,
+) -> Result<Vec<String>, ConfigError> {
+    let Some(admitted) = selected_providers(choice, before)? else {
+        return Ok(Vec::new());
+    };
+    let custom = selected_providers("custom", after)?.unwrap_or_default();
+    let mut dropped: Vec<_> = admitted
+        .into_iter()
+        .filter(|provider| !custom.contains(provider))
+        .collect();
+    dropped.sort_unstable();
+    Ok(dropped)
+}
+
 fn apply_model_scope(
     overlay: &mut Mapping,
     profile: &Mapping,
@@ -261,6 +278,98 @@ fn apply_model_scope(
     }
     overlay.insert("disabledProviders".into(), Value::Sequence(disabled));
     Ok(())
+}
+
+pub(crate) fn local_base_url(profile: &Value) -> Result<Option<String>, ConfigError> {
+    let profile =
+        as_mapping(profile).ok_or_else(|| config::invalid("Storm profile must be a mapping"))?;
+    local_base_url_from_mapping(profile)
+}
+
+pub(crate) fn validate_launch_profile(
+    profile: &Value,
+    inputs: &Inputs,
+) -> Result<[Vec<u8>; 3], ConfigError> {
+    let _ = local_base_url(profile)?;
+    artifacts(profile, inputs)
+}
+
+pub(crate) fn local_base_url_from_mapping(
+    profile: &Mapping,
+) -> Result<Option<String>, ConfigError> {
+    config::validate_local_ai(profile)?;
+    let Some(models) = mapping(profile, "models") else {
+        return Ok(None);
+    };
+    let mut ids = BTreeSet::new();
+    for role in models.keys() {
+        role_local_models(models, role, &mut Vec::new(), &mut ids);
+    }
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let mut addresses = BTreeSet::new();
+    for row in sequence(profile.get("local_ai")).unwrap_or_default() {
+        let Some(row) = as_mapping(row) else { continue };
+        let (Some(model), Some(url)) = (text(row.get("model")), text(row.get("url"))) else {
+            continue;
+        };
+        if ids.contains(model) {
+            addresses.insert(normalize_local_url(url));
+        }
+    }
+    if addresses.len() > 1 {
+        return Err(config::invalid(
+            "Local AI models used by Storm roles have different addresses",
+        ));
+    }
+    Ok(addresses.into_iter().next())
+}
+
+fn normalize_local_url(url: &str) -> String {
+    let url = url.strip_suffix('/').unwrap_or(url);
+    if let Some(rest) = url.strip_prefix("http://localhost") {
+        format!("http://127.0.0.1{rest}")
+    } else {
+        url.to_owned()
+    }
+}
+
+fn role_local_models(
+    models: &Mapping,
+    role: &str,
+    seen: &mut Vec<String>,
+    found: &mut BTreeSet<String>,
+) {
+    if seen.len() >= 32 || seen.iter().any(|item| item == role) {
+        return;
+    }
+    let Some(value) = models.get(role).and_then(|value| text(Some(value))) else {
+        return;
+    };
+    seen.push(role.to_owned());
+    for selector in value.split(',').map(str::trim) {
+        if let Some(alias) = selector.strip_prefix('@') {
+            let suffix = alias.split_once(':');
+            let name = suffix.map_or(alias, |(name, _)| name);
+            let valid_suffix = suffix.is_none_or(|(_, suffix)| alias_token(suffix));
+            if alias_token(name) && valid_suffix {
+                role_local_models(models, name, seen, found);
+                continue;
+            }
+        }
+        let selector = if selector.starts_with("llama.cpp/") {
+            selector
+        } else {
+            split_effort(selector).0
+        };
+        if let Some(model) = selector.strip_prefix("llama.cpp/") {
+            if !model.is_empty() {
+                found.insert(model.to_owned());
+            }
+        }
+    }
+    seen.pop();
 }
 
 pub(crate) fn configured_providers(models: &Mapping) -> BTreeMap<String, Vec<&str>> {
@@ -304,7 +413,7 @@ fn role_providers(
         if !provider.is_empty()
             && provider
                 .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"_-".contains(&byte))
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
         {
             found.insert(provider.to_ascii_lowercase());
         }
@@ -708,6 +817,154 @@ mod tests {
             blocked_providers(empty, mapping(empty, "models").unwrap()).unwrap();
         assert_eq!(selected, Some(Vec::new()));
         assert_eq!(blocked.len(), PROVIDERS.len());
+    }
+
+    #[test]
+    fn configured_local_model_without_a_matching_server_leaves_address_unset() {
+        let profile = parsed(
+            r#"
+models:
+  default: llama.cpp/model-a
+local_ai:
+  - {name: Other, url: "http://127.0.0.1:8080", runs_on: gpu, model: model-b}
+"#,
+        );
+        assert_eq!(local_base_url(&profile).unwrap(), None);
+    }
+
+    #[test]
+    fn launch_validation_leaves_saved_default_provider_choice_to_save() {
+        let profile = parsed(
+            r#"theme: dusk
+providers: claude
+models: {default: openai-codex/chatgpt}"#,
+        );
+        assert!(validate_launch_profile(&profile, &Inputs::default()).is_ok());
+    }
+
+    #[test]
+    fn local_ids_ending_in_effort_names_are_kept_intact() {
+        let profile = parsed(
+            r#"
+models:
+  default: llama.cpp/demo:high
+local_ai:
+  - {name: Local, url: "http://127.0.0.1:8080", runs_on: gpu, model: "demo:high"}
+"#,
+        );
+        assert_eq!(
+            local_base_url(&profile).unwrap().as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+    }
+
+    #[test]
+    fn local_model_addresses_follow_validated_role_entries() {
+        let profile = parsed(
+            r#"
+models:
+  default: llama.cpp/model-a
+local_ai:
+  - {name: Local, url: "http://127.0.0.1:8080", runs_on: gpu, model: model-a}
+"#,
+        );
+        assert_eq!(
+            local_base_url(&profile).unwrap().as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        let aliases = parsed(
+            r#"
+models:
+  default: llama.cpp/model-a
+local_ai:
+  - {name: Local, url: "http://localhost:8080/", runs_on: gpu, model: model-a}
+  - {name: Alias, url: "http://127.0.0.1:8080", runs_on: gpu, model: model-a}
+"#,
+        );
+        assert_eq!(
+            local_base_url(&aliases).unwrap().as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        let other_port = parsed(
+            r#"
+models:
+  default: llama.cpp/model-a
+local_ai:
+  - {name: Local, url: "http://127.0.0.1:9123", runs_on: gpu, model: model-a}
+"#,
+        );
+        assert_eq!(
+            local_base_url(&other_port).unwrap().as_deref(),
+            Some("http://127.0.0.1:9123")
+        );
+    }
+
+    #[test]
+    fn role_models_on_different_local_addresses_are_rejected() {
+        let profile = parsed(
+            r#"
+models:
+  default: llama.cpp/model-a
+  coder: llama.cpp/model-b
+local_ai:
+  - {name: A, url: "http://127.0.0.1:8080", runs_on: gpu, model: model-a}
+  - {name: B, url: "http://127.0.0.1:9123", runs_on: gpu, model: model-b}
+"#,
+        );
+        assert!(local_base_url(&profile).is_err());
+        assert!(validate_launch_profile(&profile, &Inputs::default()).is_err());
+    }
+
+    #[test]
+    fn local_models_are_enabled_in_custom_and_all_scopes() {
+        for providers in ["custom", "all"] {
+            let profile = parsed(&format!(
+                r#"theme: dusk
+providers: {providers}
+models: {{default: llama.cpp/demo, coder: openai-codex/coder, reviewer: anthropic/reviewer}}"#
+            ));
+            let [overlay, _, _] = artifacts(&profile, &Inputs::default()).unwrap();
+            let Value::Mapping(overlay) = super::super::yaml::parse_bytes(&overlay).unwrap() else {
+                panic!("overlay must be a mapping");
+            };
+            let disabled = sequence(overlay.get("disabledProviders")).unwrap_or_default();
+            assert!(!disabled.contains(&Value::String("llama.cpp".into())));
+            if providers == "custom" {
+                let enabled = sequence(overlay.get("enabledModels")).unwrap();
+                for provider in ["anthropic/*", "openai-codex/*", "llama.cpp/*"] {
+                    assert!(enabled.contains(&Value::String(provider.into())));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn custom_switch_refuses_to_drop_currently_admitted_providers() {
+        let before = parsed("{default: openai-codex/main, coder: openai-codex/coder}");
+        let after = parsed("{default: llama.cpp/model, coder: openai-codex/coder}");
+        let before = as_mapping(&before).unwrap();
+        let after = as_mapping(&after).unwrap();
+        assert_eq!(
+            custom_switch_drops("both", before, after).unwrap(),
+            vec!["anthropic"]
+        );
+    }
+
+    #[test]
+    fn custom_switch_keeps_roles_as_provider_admission() {
+        let before = parsed(
+            "{default: openai-codex/main, coder: openai-codex/coder, reviewer: anthropic/sonnet}",
+        );
+        let after = parsed(
+            "{default: llama.cpp/model, coder: openai-codex/coder, reviewer: anthropic/sonnet}",
+        );
+        assert!(custom_switch_drops(
+            "both",
+            as_mapping(&before).unwrap(),
+            as_mapping(&after).unwrap()
+        )
+        .unwrap()
+        .is_empty());
     }
 
     #[test]

@@ -672,8 +672,9 @@ function settingRow(row) {
   return card;
 }
 
+
 function nativeConfig(state) {
-  const page = section('Config');
+  const page = section('All settings');
   const rows = Array.isArray(state.configuration?.settings) ? state.configuration.settings : [];
   const toolbar = el('div', undefined, 'actions native-config-tools');
   const toggle = button(nativeShowAll ? 'Show changed only' : 'Show all', () => {
@@ -1527,9 +1528,440 @@ function usageGauge(window) {
   return gauge;
 }
 
+function modelSettingForState(state) {
+  return (state.configuration?.settings || []).find(row => row.key === 'models');
+}
+function modelLabel(selector, catalog) {
+  if (typeof selector !== 'string' || !selector) return null;
+  const parts = SubscriptionAi.splitEffort(selector);
+  const local = (catalog?.local_models || []).find(item => item.selector === parts.selector);
+  if (local) return {name: local.name || local.id, providerLabel: 'Local', id: local.id, effort: null};
+  const model = (catalog?.models || []).find(item => item.selector === parts.selector);
+  const provider = model?.provider || parts.selector.split('/', 1)[0] || 'Unknown';
+  const providerLabel = (catalog?.providers || []).find(item => item.provider === provider)?.label || provider;
+  const name = model?.name || parts.selector.slice(provider.length + 1) || parts.selector;
+  return {name, providerLabel, effort: parts.effort};
+}
+function modelLine(label, selector, catalog, workspace = false) {
+  const row = el('div', undefined, 'main-model-line');
+  if (label) row.append(el('span', label, 'main-model-role'));
+  const detail = modelLabel(selector, catalog);
+  if (!detail) row.append(el('strong', 'Not set'));
+  else {
+    row.append(el('strong', detail.name));
+    row.append(el('span', detail.providerLabel, 'muted'));
+    if (detail.id) row.append(el('code', detail.id, 'main-model-id'));
+    if (detail.effort) row.append(el('span', `Effort ${detail.effort}`, 'chip'));
+  }
+  if (workspace) row.append(el('span', 'Workspace', 'status-badge status-neutral'));
+  return row;
+}
+function mainModelCard(state, catalogPromise = request('/api/main-model')) {
+  const card = el('section', undefined, 'main-model-card');
+  const heading = el('div', undefined, 'main-model-heading');
+  heading.append(el('h2', 'Main model'));
+  const current = el('div', undefined, 'main-model-current');
+  const editor = el('form', undefined, 'main-model-editor');
+  editor.hidden = true;
+  card.append(heading, current, editor);
+
+  const setting = modelSettingForState(state);
+  const roles = SubscriptionAi.mapping(setting?.value);
+  const userRoles = SubscriptionAi.mapping(setting?.user_models ?? setting?.editor);
+  const workspaceRoles = SubscriptionAi.mapping(setting?.workspace_models ?? setting?.workspace_editor);
+  const userDefault = userRoles.default || roles.default;
+  const effectiveDefault = roles.default || userDefault;
+  const currentBoard = roles.orchestrator || userRoles.orchestrator;
+  const renderCurrent = (catalog, proposed = userDefault) => {
+    current.replaceChildren();
+    if (workspaceRoles.default) {
+      current.append(
+        modelLine('Chats', proposed || userDefault, catalog),
+        modelLine('Workspace', effectiveDefault, catalog, true)
+      );
+      if (workspaceRoles.orchestrator) {
+        current.append(
+          modelLine('Board', userRoles.orchestrator || currentBoard, catalog),
+          modelLine('Workspace · Board', currentBoard, catalog, true)
+        );
+      } else if (currentBoard && currentBoard !== proposed) {
+        current.append(modelLine('Board', currentBoard, catalog));
+      }
+      return;
+    }
+    if (currentBoard && currentBoard !== proposed) {
+      current.append(modelLine('Chats', proposed, catalog), modelLine('Board', currentBoard, catalog));
+    } else {
+      current.append(modelLine('', proposed, catalog));
+    }
+    if (workspaceRoles.orchestrator) {
+      current.append(modelLine('Workspace · Board', currentBoard, catalog, true));
+    }
+  };
+  renderCurrent(null);
+
+  let modelSelect;
+  let effortSelect;
+  let providersNote;
+  let availableModels = [];
+  let catalogData = null;
+  let saveError;
+  const updateProviderNote = () => {
+    if (!providersNote) return;
+    const choice = state.configuration?.settings?.find(row => row.key === 'providers')?.value || 'both';
+    providersNote.replaceChildren();
+    if (modelSelect.value.startsWith('llama.cpp/') && ['both', 'claude', 'openai'].includes(choice)) {
+      providersNote.append(el('span', `Providers: ${choice} → custom`, 'main-model-provider-change'));
+    }
+  };
+  const change = button('Change', () => {
+    editor.hidden = false;
+    change.hidden = true;
+    modelSelect?.focus();
+  });
+  change.disabled = true;
+  const cancel = button('Cancel', () => {
+    editor.hidden = true;
+    change.hidden = Boolean(setting?.locked || setting?.editor === undefined);
+    change.focus();
+  });
+  editor.append(cancel);
+  const save = button('Save', async () => {
+    if (!modelSelect?.value) return;
+    const selector = modelSelect.value + (effortSelect && !effortSelect.hidden && effortSelect.value
+      ? `:${effortSelect.value}` : '');
+    const controls = [...editor.querySelectorAll('button, select')];
+    const disabled = controls.map(control => control.disabled);
+    controls.forEach(control => { control.disabled = true; });
+    save.textContent = 'Saving…';
+    saveError.textContent = '';
+    try {
+      await request('/api/main-model', {selector});
+      await refresh();
+    } catch (failure) {
+      saveError.textContent = failure.message;
+      save.textContent = 'Save';
+      controls.forEach((control, index) => { control.disabled = disabled[index]; });
+    }
+  });
+  const actions = el('div', undefined, 'actions');
+  actions.append(change);
+  heading.append(actions);
+  editor.addEventListener('submit', event => { event.preventDefault(); save.click(); });
+
+  catalogPromise.then(data => {
+    if (!card.isConnected) return;
+    catalogData = data;
+    if (data.error) {
+      current.append(el('p', data.error, 'native-inline-error'));
+      return;
+    }
+    const currentSelectors = [userDefault, effectiveDefault, currentBoard, workspaceRoles.default, workspaceRoles.orchestrator];
+    const available = SubscriptionAi.options(data, currentSelectors);
+    availableModels = available.subscription.concat(available.local);
+    modelSelect = el('select');
+    modelSelect.setAttribute('aria-label', 'Model');
+    for (const [group, rows] of [['Subscription', available.subscription], ['Local', available.local]]) {
+      if (!rows.length) continue;
+      const optgroup = el('optgroup');
+      optgroup.label = group;
+      for (const model of rows) {
+        const secondary = model.id || model.selector;
+        const option = el('option', `${model.name} · ${secondary}`);
+        option.value = model.selector;
+        optgroup.append(option);
+      }
+      modelSelect.append(optgroup);
+    }
+    if (!modelSelect.options.length) {
+      current.append(el('p', data.catalog_error || 'No available models', 'muted'));
+      return;
+    }
+    if (data.catalog_error) current.append(el('p', data.catalog_error, 'native-inline-error'));
+    const currentParts = SubscriptionAi.splitEffort(userDefault || '');
+    modelSelect.value = availableModels.some(row => row.selector === currentParts.selector)
+      ? currentParts.selector : modelSelect.options[0].value;
+    const effortLabel = el('label', 'Effort');
+    effortSelect = el('select');
+    effortSelect.setAttribute('aria-label', 'Effort');
+    providersNote = el('div', undefined, 'main-model-provider-note');
+    saveError = el('p', '', 'native-inline-error');
+    saveError.setAttribute('role', 'alert');
+    const preview = () => {
+      const effort = effortSelect && !effortSelect.hidden && effortSelect.value;
+      const selector = modelSelect.value + (effort ? `:${effort}` : '');
+      renderCurrent(catalogData, selector);
+    };
+    const syncEfforts = () => {
+      const model = availableModels.find(row => row.selector === modelSelect.value);
+      effortSelect.replaceChildren();
+      for (const level of model?.efforts || []) {
+        const option = el('option', level);
+        option.value = level;
+        effortSelect.append(option);
+      }
+      effortSelect.hidden = !(model?.efforts?.length);
+      effortLabel.hidden = effortSelect.hidden;
+      if (!effortSelect.hidden) {
+        const defaultOption = el('option', 'Default');
+        defaultOption.value = '';
+        effortSelect.prepend(defaultOption);
+        const initial = modelSelect.value === currentParts.selector && model?.efforts.includes(currentParts.effort)
+          ? currentParts.effort : '';
+        effortSelect.value = initial || '';
+      }
+      updateProviderNote();
+      preview();
+    };
+    syncEfforts();
+    modelSelect.addEventListener('change', syncEfforts);
+    effortSelect.addEventListener('change', preview);
+    effortLabel.append(effortSelect);
+    const controls = el('div', undefined, 'main-model-controls');
+    controls.append(modelSelect, effortLabel, providersNote);
+    editor.prepend(controls, saveError, save);
+    change.disabled = Boolean(setting?.locked || setting?.editor === undefined);
+    change.disabled ||= !modelSelect.options.length;
+  }).catch(failure => {
+    if (card.isConnected) current.append(el('p', failure.message, 'native-inline-error'));
+  });
+  return card;
+}
+
+const localAiSamples = [];
+let localAiRequest = false;
+const localAiNumber = new Intl.NumberFormat('en-US', {maximumFractionDigits: 1});
+const localAiCount = new Intl.NumberFormat('en-US');
+function localAiStateLabel(server) {
+  return LocalAiMath.stateLabel(server.state, server.writing);
+}
+
+function localAiRunsOn(value) {
+  return ({gpu: 'Graphics card', cpu: 'Processor', both: 'Both'})[value] || '-';
+}
+
+function localAiPage(state) {
+  const page = section('Local AI');
+  page.append(mainModelCard(state));
+  const status = el('p', 'Loading local servers…', 'muted');
+  const summary = el('div', undefined, 'local-ai-summary');
+  const rows = el('div');
+  const chart = el('div');
+  let serverWrap = null;
+  let rowNodes = new Map();
+  let rowNames = [];
+  page.append(status, summary, rows, chart);
+  const poll = async () => {
+    if (!page.isConnected || currentPage !== 'local-ai') return;
+    if (document.visibilityState === 'visible' && !localAiRequest) {
+      localAiRequest = true;
+      try {
+        const data = await request('/api/local-ai', {});
+        if (!page.isConnected || currentPage !== 'local-ai') return;
+        if (data.error) {
+          summary.replaceChildren();
+          rows.replaceChildren();
+          chart.replaceChildren();
+          throw new Error(data.error);
+        }
+        const servers = Array.isArray(data.servers) ? data.servers : [];
+        const previousSample = LocalAiMath.recentSample(localAiSamples.at(-1), Date.now());
+        const elapsed = previousSample ? (Date.now() - previousSample.at) / 1000 : 1;
+        const rates = servers.map(server => {
+          const previous = previousSample?.servers.find(old => old.name === server.name);
+          const rate = LocalAiMath.writingRate(
+            previous?.writing,
+            server.writing,
+            elapsed,
+            previous?.tokens_written,
+            server.tokens_written
+          );
+          const liveTokens = LocalAiMath.totalTokens(server.tokens_written, server.writing);
+          const state = localAiStateLabel(server);
+          return {
+            ...server,
+            rate,
+            liveTokens,
+            stateLabel: state,
+            speed: rate !== null ? `${localAiNumber.format(rate)} tokens/s`
+              : server.state !== 'running' || server.writing_average == null
+                ? '-' : `${localAiNumber.format(server.writing_average)} tokens/s average`
+          };
+        });
+        const now = Date.now();
+        const computer = data.computer || {};
+        const cpu = computer.cpu || {};
+        const oldCpu = previousSample?.computer?.cpu;
+        const cpuPercent = oldCpu && cpu.busy >= oldCpu.busy && cpu.total > oldCpu.total
+          ? Math.round((cpu.busy - oldCpu.busy) / (cpu.total - oldCpu.total) * 100) : null;
+        localAiSamples.push({at: now, servers: rates, computer});
+        if (localAiSamples.length > 120) localAiSamples.shift();
+        status.className = 'muted';
+        status.textContent = '';
+        renderLocalAiSummary(summary, computer, cpuPercent);
+        renderLocalAiServers(rows, rates, state => {
+          serverWrap = state.wrap; rowNodes = state.rows; rowNames = state.names;
+        }, {serverWrap, rowNodes, rowNames});
+        chart.replaceChildren(localAiChart(localAiSamples));
+      } catch (failure) {
+        if (page.isConnected) { status.className = 'native-inline-error'; status.textContent = failure.message; }
+      } finally { localAiRequest = false; }
+    }
+    if (page.isConnected && currentPage === 'local-ai') setTimeout(poll, 2000);
+  };
+  queueMicrotask(poll);
+  return page;
+}
+function renderLocalAiSummary(summary, computer, cpuPercent) {
+  const gauges = [];
+  const gib = value => `${localAiNumber.format(LocalAiMath.bytesToGb(value))}`;
+  const add = (label, value, total, reading) => {
+    if (!Number.isFinite(value) || !Number.isFinite(total) || total <= 0) return;
+    gauges.push(localAiGauge(label, reading, value, total));
+  };
+  if (Number.isFinite(computer.graphics_memory_used) && Number.isFinite(computer.graphics_memory_total)) {
+    add('Graphics memory', computer.graphics_memory_used, computer.graphics_memory_total,
+      `${gib(computer.graphics_memory_used)} / ${gib(computer.graphics_memory_total)} GB`);
+  }
+  if (Number.isFinite(computer.graphics_busy_percent)) {
+    add('Graphics card load', computer.graphics_busy_percent, 100, `${localAiNumber.format(computer.graphics_busy_percent)}%`);
+  }
+  const mem = computer.memory || {};
+  if (Number.isFinite(mem.available) && Number.isFinite(mem.total)) {
+    const used = Math.max(0, mem.total - mem.available);
+    add('Memory', used, mem.total, `${gib(used)} / ${gib(mem.total)} GB`);
+  }
+  if (Number.isFinite(mem.swap_used) && Number.isFinite(mem.swap_total) && mem.swap_total > 0) {
+    add('Swap', mem.swap_used, mem.swap_total, `${gib(mem.swap_used)} / ${gib(mem.swap_total)} GB`);
+  }
+  if (Number.isFinite(cpuPercent)) add('Processor load', cpuPercent, 100, `${cpuPercent}%`);
+  summary.replaceChildren(...gauges);
+}
+function localAiServerCells(server) {
+  const badgeClass = server.stateLabel === 'Writing' ? 'status-pass'
+    : ['Not running', 'Failed'].includes(server.stateLabel) ? 'status-fail' : 'status-neutral';
+  const name = el('div', undefined, 'local-ai-server-name');
+  name.append(el('strong', server.name), copyable(String(server.url || '').slice(0, 256), 'Copy server address'));
+  return [
+    {key: `${server.name}|${server.url}`, node: name},
+    {key: server.model || '-', text: server.model || '-'},
+    {key: server.runs_on, text: localAiRunsOn(server.runs_on)},
+    {key: `state:${server.stateLabel}`, node: el('span', server.stateLabel, `status-badge ${badgeClass}`)},
+    {key: `writing:${server.speed}`, text: server.speed},
+    {key: `reading:${server.reading_speed}`, text: server.reading_speed == null ? '-' : `${localAiNumber.format(server.reading_speed)} tokens/s`},
+    {key: `context:${server.context}`, text: server.context == null ? '-' : `${Math.round(server.context / 1024)}K`},
+    {key: `tokens:${server.liveTokens}`, text: server.liveTokens == null ? '-' : localAiCount.format(server.liveTokens)}
+  ];
+}
+function renderLocalAiServers(container, rates, update, previous) {
+  const headers = ['Name', 'Model', 'Runs on', 'State', 'Writing', 'Reading', 'Context', 'Tokens written'];
+  const names = rates.map(server => server.name);
+  const unchanged = previous.wrap && names.length === previous.names.length && names.every((name, i) => name === previous.names[i]);
+  if (!rates.length) {
+    const setting = [
+      'local_ai:',
+      '  - {name: Local, url: "http://127.0.0.1:8080", runs_on: gpu}',
+      '  - {name: Routed, url: "http://127.0.0.1:8080", runs_on: gpu, model: main}'
+    ].join('\n');
+    const empty = el('section', undefined, 'local-ai-empty');
+    empty.append(el('h2', 'No local models'), copyable(setting, 'Copy local AI settings'));
+    container.replaceChildren(empty);
+    update({wrap: null, rows: new Map(), names: []});
+    return;
+  }
+  if (!unchanged) {
+    const wrap = table(headers, [], 'local-ai-table');
+    const body = wrap.querySelector('tbody');
+    const rows = new Map();
+    for (const server of rates) {
+      const row = el('tr');
+      for (const label of headers) {
+        const cell = el('td');
+        cell.dataset.label = label;
+        row.append(cell);
+      }
+      body.append(row);
+      rows.set(server.name, row);
+    }
+    container.replaceChildren(wrap);
+    previous = {wrap, rows, names};
+  }
+  const body = previous.wrap.querySelector('tbody');
+  for (const server of rates) {
+    const row = previous.rows.get(server.name);
+    const descriptors = localAiServerCells(server);
+    descriptors.forEach((descriptor, index) => {
+      const cell = row.cells[index];
+      if (cell.dataset.value === descriptor.key) return;
+      cell.dataset.value = descriptor.key;
+      cell.replaceChildren(descriptor.node || el('span', descriptor.text));
+    });
+  }
+  update({wrap: previous.wrap, rows: previous.rows, names});
+}
+function localAiGauge(label, reading, value, total) {
+  const figure = el('figure', undefined, 'local-ai-gauge');
+  const meter = el('meter');
+  meter.min = 0; meter.max = total;
+  meter.value = Math.min(total, value);
+  meter.setAttribute('aria-label', label);
+  meter.setAttribute('aria-valuetext', reading);
+  figure.append(meter, el('strong', reading), el('figcaption', label));
+  return figure;
+}
+function localAiChart(samples) {
+  const panel = el('section', undefined, 'chart-panel');
+  panel.append(el('h2', 'Writing speed'), el('p', 'Tokens per second', 'muted'));
+  const model = LocalAiMath.chart(samples);
+  if (!model.series.length) return panel;
+  if (!model.hasValues) { panel.append(el('p', 'No speed samples yet.', 'muted')); return panel; }
+  const max = model.maximum;
+  const width = 760, height = 250, left = 130, right = 14, top = 16, bottom = 36;
+  const svg = svgElement('svg', {viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': 'Local model writing speed over time in tokens per second', class: 'chart'});
+  const title = svgElement('title'); title.textContent = 'Local model writing speed'; svg.append(title);
+  const plotHeight = height - top - bottom, plotWidth = width - left - right;
+  for (const tick of [0, model.midpoint, max]) {
+    const y = top + plotHeight * (1 - tick / max);
+    svg.append(svgElement('line', {x1: left, y1: y, x2: width - right, y2: y, class: 'grid-line'}));
+    const label = svgElement('text', {x: left - 8, y: y + 4, 'text-anchor': 'end', class: 'local-ai-axis'});
+    label.textContent = `${localAiNumber.format(tick)} tokens/s`; svg.append(label);
+  }
+  model.series.forEach(({name, points, current}, seriesIndex) => {
+    let segment = [];
+    const x = at => left + (model.spanMilliseconds > 0
+      ? (at - model.startAt) * plotWidth / model.spanMilliseconds : plotWidth);
+    const draw = () => {
+      if (!segment.length) return;
+      const coordinates = segment.map(({rate, at}) => `${x(at)},${top + plotHeight * (1 - rate / max)}`);
+      if (coordinates.length === 1) {
+        svg.append(svgElement('circle', {cx: coordinates[0].split(',')[0], cy: coordinates[0].split(',')[1], r: 3.5, class: `local-ai-line local-ai-line-${seriesIndex % 4}`}));
+      } else {
+        svg.append(svgElement('polyline', {points: coordinates.join(' '), class: `local-ai-line local-ai-line-${seriesIndex % 4}`}));
+      }
+      segment = [];
+    };
+    points.forEach(({rate, at}) => {
+      if (Number.isFinite(rate)) segment.push({rate, at});
+      else draw();
+    });
+    draw();
+    const legend = el('span', `${name.slice(0, 40)} · ${Number.isFinite(current) ? `${localAiNumber.format(current)} tokens/s` : '-'}`, `local-ai-legend local-ai-legend-${seriesIndex % 4}`);
+    panel.append(legend);
+  });
+  const span = model.spanSeconds < 60 ? `${Math.max(1, Math.round(model.spanSeconds))} sec ago`
+    : model.spanSeconds < 3600 ? `${Math.round(model.spanSeconds / 60)} min ago` : `${Math.round(model.spanSeconds / 3600)} hr ago`;
+  const start = svgElement('text', {x: left, y: height - 8, 'text-anchor': 'start', class: 'local-ai-axis'});
+  start.textContent = span;
+  const end = svgElement('text', {x: width - right, y: height - 8, 'text-anchor': 'end', class: 'local-ai-axis'});
+  end.textContent = 'now';
+  svg.append(start, end);
+  panel.append(svg);
+  return panel;
+}
+
 let usageRequest;
 function nativeUsage(state, overview = false) {
-  const page = section(overview ? 'Overview' : 'Usage');
+  const page = section('Overview');
   if (overview) {
     const preferences = Object.fromEntries((state.configuration?.settings || []).map(row => [row.key, row.value]));
     const strip = el('div', undefined, 'overview-strip');
@@ -1552,22 +1984,27 @@ function nativeUsage(state, overview = false) {
     strip.append(board, updates);
     page.append(strip, el('h2', 'Usage'));
   }
-  const limits = el('div', 'Loading usage…', 'usage-limits');
+  const limits = el('div', 'Loading usage…', 'usage-overview');
   page.append(limits);
   usageRequest ??= request('/api/usage', {});
   usageRequest.then(data => {
     limits.replaceChildren();
     if (!data.providers?.length) limits.textContent = data.error || 'No signed-in providers';
-    const accounts = new Map();
-    for (const {provider, windows} of data.providers || []) {
-      const count = (accounts.get(provider) || 0) + 1;
-      accounts.set(provider, count);
-      const row = el('section', undefined, 'usage-provider');
-      row.append(el('h3', count === 1 ? provider : `${provider} · ${count}`));
-      const gauges = el('div', undefined, 'usage-windows');
-      for (const window of windows) gauges.append(usageGauge(window));
-      if (!windows.length) gauges.append(el('span', 'Limits unavailable', 'muted'));
-      row.append(gauges);
+    const grouped = new Map();
+    for (const account of data.providers || []) {
+      const rows = grouped.get(account.provider) || [];
+      rows.push(account);
+      grouped.set(account.provider, rows);
+    }
+    for (const [provider, accounts] of grouped) {
+      const row = el('section', undefined, 'usage-overview-provider');
+      row.append(el('strong', provider));
+      const readings = el('div', undefined, 'usage-overview-windows');
+      for (const account of accounts) {
+        for (const window of account.windows || []) readings.append(usageGauge(window));
+      }
+      if (!readings.childNodes.length) readings.append(el('span', 'Limits unavailable', 'muted'));
+      row.append(readings);
       limits.append(row);
     }
   }).catch(failure => { limits.textContent = failure.message; });
@@ -1784,6 +2221,62 @@ function nativeSessions() {
     .catch(failure => { list.textContent = failure.message; });
   return page;
 }
+function subscriptionAiPage(state) {
+  const page = section('Subscription AI');
+  const catalogPromise = request('/api/main-model');
+  page.append(mainModelCard(state, catalogPromise));
+  const accounts = el('div', 'Loading usage…', 'subscription-accounts');
+  page.append(accounts);
+  const modelSetting = modelSettingForState(state);
+  const roles = SubscriptionAi.mapping(modelSetting?.value);
+  request('/api/usage', {}).then(async data => {
+    accounts.replaceChildren();
+    if (data.error) {
+      accounts.append(el('p', data.error, 'native-inline-error'));
+      return;
+    }
+    if (!data.providers?.length) {
+      const empty = el('section', undefined, 'subscription-account');
+      const signIn = el('div', undefined, 'actions');
+      signIn.append(el('h3', 'No signed-in providers'));
+      const command = 'strm setup';
+      signIn.append(el('code', command), copyButton(command, 'Copy sign-in command'));
+      empty.append(signIn);
+      accounts.append(empty);
+      return;
+    }
+    const catalog = await catalogPromise.catch(() => null);
+    const labelFor = provider => (catalog?.providers || []).find(row => row.provider === provider)?.label
+      || provider.replace(/[-_]/g, ' ');
+    for (const account of data.providers) {
+      const panel = el('section', undefined, 'subscription-account');
+      const provider = account.provider || 'Unknown provider';
+      const expired = account.sign_in === 'expired';
+      const header = el('div', undefined, 'subscription-account-heading');
+      header.append(el('h3', labelFor(provider)));
+      header.append(el('span', expired ? 'Sign-in expired' : 'Signed in',
+        `status-badge ${expired ? 'status-fail' : 'status-pass'}`));
+      panel.append(header);
+      panel.append(el('div', account.plan || 'Plan unavailable', 'subscription-plan'));
+      const windowGrid = el('div', undefined, 'usage-windows');
+      for (const window of account.windows || []) windowGrid.append(usageGauge(window));
+      if (!account.windows?.length) windowGrid.append(el('span', 'Limits unavailable', 'muted'));
+      panel.append(windowGrid);
+      const rolesUsing = SubscriptionAi.rolesForProvider(roles, provider);
+      const roleRow = el('div', undefined, 'subscription-roles');
+      roleRow.append(el('span', 'Roles', 'muted'), chips(rolesUsing));
+      panel.append(roleRow);
+      if (expired) {
+        const command = 'strm setup';
+        const signIn = el('div', undefined, 'actions');
+        signIn.append(el('code', command), copyButton(command, 'Copy sign-in command'));
+        panel.append(signIn);
+      }
+      accounts.append(panel);
+    }
+  }).catch(failure => { accounts.replaceChildren(el('p', failure.message, 'native-inline-error')); });
+  return page;
+}
 
 function renderTimeline(list, {sessions, now, incomplete}) {
     list.replaceChildren();
@@ -1850,12 +2343,15 @@ function updatesPage(state) {
 
 const pageEntries = nativeDashboard
   ? [
-    ['overview', 'Overview', null, state => nativeUsage(state, true)], ['usage', 'Usage', null, nativeUsage],
+    ['overview', 'Overview', null, state => nativeUsage(state, true)],
+    ['subscription-ai', 'Subscription AI', 'Config', subscriptionAiPage],
+    ['local-ai', 'Local AI', 'Config', localAiPage],
+    ['config', 'All settings', 'Config', nativeConfig],
     ['agents', 'Agents', null, nativeAgents],
     ['skills', 'Skills', null, nativeSkills],
     ['automation', 'Automation', null, nativeAutomation],
     ['sessions', 'Sessions', null, nativeSessions],
-    ['config', 'Config', null, nativeConfig], ['updates', 'Updates', null, updatesPage],
+    ['updates', 'Updates', null, updatesPage],
     ['wiki', 'Wiki', null, () => nativeWiki(location.hash.slice(1).toLowerCase().replace(/^wiki-/, ''))]
   ]
   : [
@@ -1872,7 +2368,7 @@ const pageEntries = nativeDashboard
     ['rules', 'Rules', 'More', rulesPage], ['files', 'Files and paths', 'More', filesPage]
   ];
 const pageMap = Object.fromEntries(pageEntries.map(entry => [entry[0], entry]));
-const aliases = nativeDashboard ? {} : {
+const aliases = nativeDashboard ? {usage: 'subscription-ai'} : {
   overview: 'home', access: 'approvals', settings: 'config', configuration: 'config', capabilities: 'commands',
   mcp: 'skills', instructions: 'rules', directories: 'files',
 };
@@ -1887,6 +2383,7 @@ for (const [id, label, group] of pageEntries) {
   }
   lastGroup = group;
   const link = el('a', label); link.href = `#${id}`;
+  if (group === 'Config') link.className = 'nav-nested';
   const count = id === 'approvals' ? el('span', '0', 'nav-count') : null;
   if (count) { count.hidden = true; link.append(count); }
   nav.append(link); navLinks.push({id, label, link, count, group});
@@ -1919,7 +2416,8 @@ function filterNavigation() {
     const settingsMatch = item.id === 'config' && (currentState?.configuration?.settings || []).some(row =>
       `${settingSearch(row.key)} ${nativeDashboard ? `${configLabels[row.key] || ''} ${row.description || ''}` : ''}`.toLowerCase().includes(query));
 
-    const show = !query || item.label.toLowerCase().includes(query) || item.id.includes(query) || settingsMatch;
+    const show = !query || item.label.toLowerCase().includes(query) || item.id.includes(query)
+      || item.group?.toLowerCase().includes(query) || settingsMatch;
     item.link.hidden = !show;
     if (show) {
       visible++;

@@ -1062,6 +1062,15 @@ fn provider_down(error: &io::Error) -> Option<&super::auto_rpc::ProviderDown> {
     error.get_ref()?.downcast_ref()
 }
 
+pub(crate) fn dashboard_model_permitted(model: &str, settings: &Value, available: &Value) -> bool {
+    permitted_model(
+        model,
+        settings,
+        available,
+        setting(settings, &["board", "max_cost"]),
+    )
+}
+
 fn permitted_model(model: &str, settings: &Value, available: &Value, cost: Option<&str>) -> bool {
     model.split_once('/').is_some_and(|(provider, _)| {
         setup_catalog::signed_in(available, provider)

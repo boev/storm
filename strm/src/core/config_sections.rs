@@ -156,6 +156,7 @@ pub(super) fn profile(profile: &Mapping) -> Checked {
         (fallback == Some(&Value::Null) || (coding_role && fallback.is_some_and(selector)), "codex_weekly_fallback requires a model selector and at least one supported coding role"),
         (valid_commands(profile), "workspace_commands must map command names to relative workspace paths without empty, dot or parent components"),
         (valid_note_folders(profile), "note_folders must be a list of unique relative folder paths"),
+        (valid_local_ai(profile), LOCAL_AI_ERROR),
     ];
     checks
         .into_iter()
@@ -171,6 +172,86 @@ fn valid_packs(profile: &Mapping) -> bool {
     })
 }
 
+pub(super) const LOCAL_AI_ERROR: &str = "local_ai must be a list of up to 8 rows with unique names, loopback HTTP URLs with explicit ports, runs_on gpu/cpu/both, and optional model IDs of 1–120 ASCII letters, digits or . _ : / -";
+
+pub(super) fn valid_local_ai(profile: &Mapping) -> bool {
+    let Some(items) = sequence(profile.get("local_ai")) else {
+        return false;
+    };
+    if items.len() > 8 {
+        return false;
+    }
+    let mut names = BTreeSet::new();
+    items.iter().all(|item| {
+        let Some(row) = map(item) else { return false };
+        if !only(row, &["name", "url", "runs_on", "model"]) {
+            return false;
+        }
+        let (Some(name), Some(url), Some(runs_on)) = (
+            text(row.get("name")),
+            text(row.get("url")),
+            text(row.get("runs_on")),
+        ) else {
+            return false;
+        };
+        let valid_model = match row.get("model") {
+            None => true,
+            Some(value) => text(Some(value)).is_some_and(|model| {
+                (1..=120).contains(&model.len())
+                    && model
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._:/-".contains(&byte))
+            }),
+        };
+        if !(1..=40).contains(&name.chars().count())
+            || name.chars().any(|character| character.is_control())
+            || !valid_model
+            || !names.insert(name.to_owned())
+            || !["gpu", "cpu", "both"].contains(&runs_on)
+        {
+            return false;
+        }
+        loopback_http_url(url)
+    })
+}
+
+fn loopback_http_url(url: &str) -> bool {
+    let Some(authority) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority = authority.strip_suffix('/').unwrap_or(authority);
+    if authority.is_empty() || authority.contains(['/', '?', '#', '@']) {
+        return false;
+    }
+    let (_host, port) = if let Some(ipv6) = authority.strip_prefix('[') {
+        let Some((host, rest)) = ipv6.split_once(']') else {
+            return false;
+        };
+        let Some(port) = rest.strip_prefix(':') else {
+            return false;
+        };
+        if host != "::1" {
+            return false;
+        }
+        (host, port)
+    } else {
+        let Some((host, port)) = authority.rsplit_once(':') else {
+            return false;
+        };
+        if host.contains(':')
+            || !(host == "localhost"
+                || host
+                    .parse::<std::net::Ipv4Addr>()
+                    .is_ok_and(|ip| ip.is_loopback()))
+        {
+            return false;
+        }
+        (host, port)
+    };
+    !port.is_empty()
+        && port.bytes().all(|byte| byte.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|number| number != 0)
+}
 fn valid_note_folders(profile: &Mapping) -> bool {
     sequence(profile.get("note_folders")).is_some_and(|folders| {
         unique(folders, 8, |item| {

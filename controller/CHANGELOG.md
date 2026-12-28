@@ -1,6 +1,9 @@
 # Storm AI changelog
 
 ## Unreleased
+- **Local AI.** Monitor configured loopback model servers, live token rates and local hardware in the dashboard. Optional router model IDs are inspected without loading or waking models that are not loaded. Configure up to eight servers under `local_ai` in `storm.yml`. The Local AI page shares the Main model picker with Subscription AI.
+- **Subscription AI.** View signed-in provider status, plans, usage windows and model roles. Change the Main model from the live signed-in catalog or a configured local model; provider-scope changes preserve other saved roles. Config groups Subscription AI, Local AI and All settings. `#usage` opens Subscription AI.
+- Releases before this one refuse local AI settings or a local main model; remove `local_ai` and select a subscription main model before going back.
 - **Skills servers.** Connect a skills server with `strm skills connect URL`, browse `strm skills available`, and stage a listed skill with `strm skills add NAME`. Disconnecting removes the connection but keeps saved skills.
 
 - **Send by voice.** While dictating, a phrase of your choice sends the message: `strm config set dictation.end "over and out submit"`. With `dictation.start`, for example `"Hey Storm"`, only what follows it is sent. Both are off by default, and a phrase in typed or pasted text sends nothing. Releases before this one refuse a profile with these settings: run `strm config unset dictation` before going back.

@@ -199,10 +199,18 @@ pub(super) fn list_models(
         .and_then(as_mapping)
         .unwrap_or(&empty);
     let blocked = serde_json::json!({"disabledProviders": launch_config::catalog_block(profile)});
-    let mut command = Command::new(omp);
-    command.args(["models", "--json", "--no-extensions"]);
+    let address = launch_config::local_base_url_from_mapping(profile)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let mut command = Command::new("/usr/bin/timeout");
+    command
+        .args(["-k", "1", "60"])
+        .arg(omp)
+        .args(["models", "--json", "--no-extensions"]);
     if all {
         command.args(["--kind", "all"]);
+    }
+    if let Some(address) = address {
+        command.env("LLAMA_CPP_BASE_URL", address);
     }
     let mut child = command
         .current_dir(folder)
@@ -395,4 +403,43 @@ fn text(value: Option<&Value>) -> Option<&str> {
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::other(message)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::list_models;
+    use crate::core::yaml;
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    #[test]
+    fn model_catalog_uses_the_matching_launch_address() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("strm-omp-catalog-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let omp = root.join("omp");
+        fs::write(
+            &omp,
+            r#"#!/bin/sh
+printf '{"address":"%s"}' "$LLAMA_CPP_BASE_URL"
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&omp, fs::Permissions::from_mode(0o700)).unwrap();
+        let profile = yaml::parse(
+            r#"models: {default: llama.cpp/demo}
+local_ai: [{name: Fixture, url: "http://localhost:9123/", runs_on: gpu, model: demo}]"#,
+        )
+        .unwrap();
+        let output = list_models(&omp, &root, true, Some(&profile)).unwrap();
+        assert!(String::from_utf8_lossy(&output.stdout).contains("http://127.0.0.1:9123"));
+        fs::remove_dir_all(root).unwrap();
+    }
 }

@@ -480,6 +480,363 @@ impl Session {
     }
 }
 
+fn install_model_catalog(home: &TempHome) -> io::Result<()> {
+    super::fixture_tool(
+        &home.path().join("data/storm/tools/omp/19.8.14/omp"),
+        r#"#!/bin/sh
+case "$*" in
+  'models --json --no-extensions')
+    echo '{"models":[{"provider":"openai-codex","selector":"openai-codex/coder","name":"Synthetic coder","kind":"chat","accountId":"private-fixture"},{"provider":"openai","selector":"openai/direct","name":"Synthetic direct","kind":"chat","accountId":"private-fixture"},{"provider":"anthropic","selector":"anthropic/reviewer","name":"Synthetic reviewer","kind":"chat","accountId":"private-fixture"}]}' ;;
+  'models --json --no-extensions --kind all')
+    echo '{"models":[{"provider":"openai-codex","selector":"openai-codex/coder","name":"Synthetic coder","kind":"chat","thinking":["low","high"],"accountId":"private-fixture"},{"provider":"openai","selector":"openai/direct","name":"Synthetic direct","kind":"chat","thinking":["low"],"accountId":"private-fixture"},{"provider":"anthropic","selector":"anthropic/reviewer","name":"Synthetic reviewer","kind":"chat","thinking":["medium"],"accountId":"private-fixture"}]}' ;;
+  'config list --json --scope=global') echo '{}' ;;
+  'config get '*' --json') echo '{"value":null}' ;;
+  *) exit 1 ;;
+esac
+"#,
+    )
+}
+
+#[test]
+fn main_model_api_saves_atomically_and_preserves_provider_roles() -> io::Result<()> {
+    let home = TempHome::new();
+    install_model_catalog(&home)?;
+    let config_dir = home.path().join("config/storm");
+    fs::create_dir_all(&config_dir)?;
+    let profile = config_dir.join("storm.yml");
+    let original = "version: 1\nproviders: both\nmodels: {default: openai-codex/coder, coder: openai-codex/coder, reviewer: anthropic/reviewer}\nlocal_ai:\n  - {name: Fixture, url: \"http://127.0.0.1:8080\", runs_on: gpu, model: demo}\n";
+    fs::write(&profile, original)?;
+    let session = Session::open(&home)?;
+    let api = format!("{}api/main-model", session.page);
+    let response = request(session.port, "GET", &api, &session.auth, "")?;
+    assert_eq!(status(&response), 200);
+    assert!(!response.contains("private-fixture"));
+    assert!(response.contains("Fixture"));
+    assert!(response.contains(r#""id":"demo""#));
+    assert_eq!(
+        status(&request(
+            session.port,
+            "GET",
+            &api,
+            &format!("Host: localhost:{}\r\n", session.port),
+            ""
+        )?),
+        401
+    );
+
+    let invalid = post(
+        session.port,
+        &api,
+        &session.auth,
+        &session.origin,
+        &format!("csrf={}&selector=llama.cpp/not-configured", session.csrf),
+    )?;
+    assert_eq!(status(&invalid), 400);
+    assert_eq!(fs::read_to_string(&profile)?, original);
+
+    let rejected_csrf = post(
+        session.port,
+        &api,
+        &session.auth,
+        &session.origin,
+        "csrf=wrong&selector=llama.cpp/demo",
+    )?;
+    assert_eq!(status(&rejected_csrf), 403);
+    assert_eq!(fs::read_to_string(&profile)?, original);
+
+    let saved_response = post(
+        session.port,
+        &api,
+        &session.auth,
+        &session.origin,
+        &format!("csrf={}&selector=llama.cpp/demo", session.csrf),
+    )?;
+    assert_eq!(status(&saved_response), 200, "{saved_response}");
+    let (_, saved_body) = saved_response
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| io::Error::other("missing save body"))?;
+    let saved: serde_json::Value = serde_json::from_str(saved_body)?;
+    assert_eq!(saved["ok"], true);
+    let parsed = yaml::parse(&fs::read_to_string(&profile)?)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let Value::Mapping(parsed) = parsed else {
+        return Err(io::Error::other("expected profile mapping"));
+    };
+    let Some(Value::Mapping(models)) = parsed.get("models") else {
+        return Err(io::Error::other("expected model mapping"));
+    };
+    assert_eq!(
+        parsed.get("providers"),
+        Some(&Value::String("custom".into()))
+    );
+    assert_eq!(
+        models.get("default"),
+        Some(&Value::String("llama.cpp/demo".into()))
+    );
+    assert!(!models.contains_key("orchestrator"));
+    assert_eq!(
+        models.get("coder"),
+        Some(&Value::String("openai-codex/coder".into()))
+    );
+    assert_eq!(
+        models.get("reviewer"),
+        Some(&Value::String("anthropic/reviewer".into()))
+    );
+    let before_subscription = fs::read_to_string(&profile)?;
+    let subscription = post(
+        session.port,
+        &api,
+        &session.auth,
+        &session.origin,
+        &format!("csrf={}&selector=anthropic/reviewer", session.csrf),
+    )?;
+    assert_eq!(status(&subscription), 200, "{subscription}");
+    let subscribed = yaml::parse(&fs::read_to_string(&profile)?)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let Value::Mapping(subscribed) = subscribed else {
+        return Err(io::Error::other("expected profile mapping"));
+    };
+    let Some(Value::Mapping(models)) = subscribed.get("models") else {
+        return Err(io::Error::other("expected model mapping"));
+    };
+    assert_eq!(
+        models.get("default"),
+        Some(&Value::String("anthropic/reviewer".into()))
+    );
+    assert!(!models.contains_key("orchestrator"));
+    assert_ne!(fs::read_to_string(&profile)?, before_subscription);
+    let blocked = TempHome::new();
+    install_model_catalog(&blocked)?;
+    let blocked_dir = blocked.path().join("config/storm");
+    fs::create_dir_all(&blocked_dir)?;
+    let blocked_profile = blocked_dir.join("storm.yml");
+    let blocked_before = r#"version: 1
+providers: custom
+models: {default: openai-codex/coder, orchestrator: openai-codex/coder, coder: openai-codex/coder}
+local_ai:
+  - {name: Fixture, url: "http://127.0.0.1:8080", runs_on: gpu, model: demo}
+"#;
+    fs::write(&blocked_profile, blocked_before)?;
+    let blocked_session = Session::open(&blocked)?;
+    let blocked_api = format!("{}api/main-model", blocked_session.page);
+    let refused = post(
+        blocked_session.port,
+        &blocked_api,
+        &blocked_session.auth,
+        &blocked_session.origin,
+        &format!("csrf={}&selector=llama.cpp/demo", blocked_session.csrf),
+    )?;
+    assert_eq!(status(&refused), 200, "{refused}");
+    let kept = yaml::parse(&fs::read_to_string(&blocked_profile)?)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let Value::Mapping(kept) = kept else {
+        return Err(io::Error::other("expected profile mapping"));
+    };
+    let Some(Value::Mapping(models)) = kept.get("models") else {
+        return Err(io::Error::other("expected model mapping"));
+    };
+    assert_eq!(
+        models.get("orchestrator"),
+        Some(&Value::String("openai-codex/coder".into()))
+    );
+
+    let scoped_before = r#"version: 1
+providers: claude
+models: {default: anthropic/reviewer}
+"#;
+    fs::write(&blocked_profile, scoped_before)?;
+    let scoped_refused = post(
+        blocked_session.port,
+        &blocked_api,
+        &blocked_session.auth,
+        &blocked_session.origin,
+        &format!("csrf={}&selector=openai-codex/coder", blocked_session.csrf),
+    )?;
+    assert_eq!(status(&scoped_refused), 400);
+    assert!(scoped_refused.contains("not admitted"));
+    assert_eq!(fs::read_to_string(&blocked_profile)?, scoped_before);
+
+    let openai_before = r#"version: 1
+providers: both
+models: {default: openai-codex/coder, coder: openai-codex/coder}
+"#;
+    fs::write(&blocked_profile, openai_before)?;
+    let openai_refused = post(
+        blocked_session.port,
+        &blocked_api,
+        &blocked_session.auth,
+        &blocked_session.origin,
+        &format!("csrf={}&selector=openai/direct", blocked_session.csrf),
+    )?;
+    assert_eq!(status(&openai_refused), 400);
+    assert!(openai_refused.contains("not admitted"));
+    assert_eq!(fs::read_to_string(&blocked_profile)?, openai_before);
+
+    let custom_before = r#"version: 1
+providers: custom
+models: {default: openai-codex/coder}
+"#;
+    fs::write(&blocked_profile, custom_before)?;
+    let custom_accepted = post(
+        blocked_session.port,
+        &blocked_api,
+        &blocked_session.auth,
+        &blocked_session.origin,
+        &format!("csrf={}&selector=anthropic/reviewer", blocked_session.csrf),
+    )?;
+    assert_eq!(status(&custom_accepted), 200, "{custom_accepted}");
+    let saved = yaml::parse(&fs::read_to_string(&blocked_profile)?)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let Value::Mapping(saved) = saved else {
+        return Err(io::Error::other("expected profile mapping"));
+    };
+    let Some(Value::Mapping(models)) = saved.get("models") else {
+        return Err(io::Error::other("expected model mapping"));
+    };
+    assert_eq!(
+        models.get("default"),
+        Some(&Value::String("anthropic/reviewer".into()))
+    );
+    Ok(())
+}
+
+#[test]
+fn subscription_model_keeps_board_orchestrator_without_cost_cap() -> io::Result<()> {
+    let home = TempHome::new();
+    install_model_catalog(&home)?;
+    let config_dir = home.path().join("config/storm");
+    fs::create_dir_all(&config_dir)?;
+    let profile = config_dir.join("storm.yml");
+    fs::write(
+        &profile,
+        r#"version: 1
+providers: both
+models: {default: openai-codex/coder, orchestrator: openai-codex/coder}
+"#,
+    )?;
+    let session = Session::open(&home)?;
+    let api = format!("{}api/main-model", session.page);
+    let response = post(
+        session.port,
+        &api,
+        &session.auth,
+        &session.origin,
+        &format!("csrf={}&selector=anthropic/reviewer", session.csrf),
+    )?;
+    assert_eq!(status(&response), 200, "{response}");
+    let saved = yaml::parse(&fs::read_to_string(&profile)?)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let Value::Mapping(saved) = saved else {
+        return Err(io::Error::other("expected profile mapping"));
+    };
+    let Some(Value::Mapping(models)) = saved.get("models") else {
+        return Err(io::Error::other("expected model mapping"));
+    };
+    assert_eq!(
+        models.get("default"),
+        Some(&Value::String("anthropic/reviewer".into()))
+    );
+    assert_eq!(
+        models.get("orchestrator"),
+        Some(&Value::String("openai-codex/coder".into()))
+    );
+    Ok(())
+}
+
+#[test]
+fn board_model_permission_controls_orchestrator_updates() -> io::Result<()> {
+    let home = TempHome::new();
+    install_model_catalog(&home)?;
+    let config_dir = home.path().join("config/storm");
+    fs::create_dir_all(&config_dir)?;
+    let profile = config_dir.join("storm.yml");
+    fs::write(
+        &profile,
+        r#"version: 1
+providers: both
+models: {default: openai-codex/coder, orchestrator: openai-codex/coder, coder: openai-codex/coder}
+"#,
+    )?;
+    let session = Session::open(&home)?;
+    let api = format!("{}api/main-model", session.page);
+    let save = |selector: &str| {
+        post(
+            session.port,
+            &api,
+            &session.auth,
+            &session.origin,
+            &format!("csrf={}&selector={selector}", session.csrf),
+        )
+    };
+    let claude = save("anthropic/reviewer")?;
+    assert_eq!(status(&claude), 200, "{claude}");
+    let after_claude = yaml::parse(&fs::read_to_string(&profile)?)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let Value::Mapping(after_claude) = after_claude else {
+        return Err(io::Error::other("expected profile mapping"));
+    };
+    let Some(Value::Mapping(models)) = after_claude.get("models") else {
+        return Err(io::Error::other("expected model mapping"));
+    };
+    assert_eq!(
+        models.get("default"),
+        Some(&Value::String("anthropic/reviewer".into()))
+    );
+    assert_eq!(
+        models.get("orchestrator"),
+        Some(&Value::String("openai-codex/coder".into()))
+    );
+
+    let chatgpt = save("openai-codex/coder")?;
+    assert_eq!(status(&chatgpt), 200, "{chatgpt}");
+    let after_chatgpt = yaml::parse(&fs::read_to_string(&profile)?)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let Value::Mapping(after_chatgpt) = after_chatgpt else {
+        return Err(io::Error::other("expected profile mapping"));
+    };
+    let Some(Value::Mapping(models)) = after_chatgpt.get("models") else {
+        return Err(io::Error::other("expected model mapping"));
+    };
+    assert_eq!(
+        models.get("default"),
+        Some(&Value::String("openai-codex/coder".into()))
+    );
+    assert_eq!(
+        models.get("orchestrator"),
+        Some(&Value::String("openai-codex/coder".into()))
+    );
+    Ok(())
+}
+
+#[test]
+fn local_model_choices_survive_a_catalog_failure() -> io::Result<()> {
+    let home = TempHome::new();
+    let config_dir = home.path().join("config/storm");
+    fs::create_dir_all(&config_dir)?;
+    fs::write(
+        config_dir.join("storm.yml"),
+        r#"version: 1
+providers: custom
+models: {default: llama.cpp/main}
+local_ai: [{name: Synthetic Qwen, url: "http://127.0.0.1:8080", runs_on: gpu, model: main}]
+"#,
+    )?;
+    super::fixture_tool(
+        &home.path().join("data/storm/tools/omp/19.8.14/omp"),
+        r#"#!/bin/sh
+exit 1
+"#,
+    )?;
+    let session = Session::open(&home)?;
+    let path = format!("{}api/main-model", session.page);
+    let response = request(session.port, "GET", &path, &session.auth, "")?;
+    assert_eq!(status(&response), 200);
+    assert!(response.contains("Model catalog unavailable"));
+    assert!(response.contains("Synthetic Qwen"));
+    assert!(response.contains("llama.cpp/main"));
+    Ok(())
+}
+
 #[test]
 fn usage_reports_windows_without_account_identity() -> io::Result<()> {
     let home = TempHome::new();
@@ -512,6 +869,140 @@ echo '{"reports":[{"provider":"anthropic","accountId":"private-fixture","limits"
 }
 
 #[test]
+fn local_ai_api_reads_loopback_servers_with_a_bounded_parallel_budget() -> io::Result<()> {
+    let home = TempHome::new();
+    let config_dir = home.path().join("config/storm");
+    fs::create_dir_all(&config_dir)?;
+    let server = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let server_port = server.local_addr()?.port();
+    server.set_nonblocking(true)?;
+    let server_thread = std::thread::spawn(move || {
+        for _ in 0..4 {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            let (mut stream, _) = loop {
+                match server.accept() {
+                    Ok(pair) => break pair,
+                    Err(error)
+                        if error.kind() == io::ErrorKind::WouldBlock
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("timed out accepting Local AI request: {error}"),
+                }
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0; 1];
+            while stream.read(&mut byte).unwrap_or(0) == 1 {
+                request.push(byte[0]);
+                if request.ends_with(&[13, 10, 13, 10]) {
+                    break;
+                }
+            }
+            let request = String::from_utf8_lossy(&request);
+            let body = if request.starts_with("GET /health ") {
+                "{}".to_owned()
+            } else if request.starts_with("GET /props ") {
+                r#"{"model_path":"/synthetic/models/demo.gguf","default_generation_settings":{"n_ctx":8192},"build_info":"synthetic"}"#.to_owned()
+            } else if request.starts_with("GET /slots ") {
+                r#"[{"is_processing":true,"id_task":91,"next_token":[{"n_decoded":12,"content":"private fixture"}]}]"#.to_owned()
+            } else {
+                "llamacpp:tokens_predicted_total 1234
+llamacpp:tokens_predicted_seconds_total 40
+llamacpp:prompt_tokens_total 567
+llamacpp:prompt_seconds_total 39.10344827586207
+llamacpp:requests_processing 1
+"
+                .to_owned()
+            };
+            let crlf = format!("{}{}", char::from(13), char::from(10));
+            let response = format!(
+                "HTTP/1.1 200 OK{crlf}Content-Length: {}{crlf}Connection: close{crlf}{crlf}{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    let dead_listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let dead_port = dead_listener.local_addr()?.port();
+    drop(dead_listener);
+    let silent_listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let silent_port = silent_listener.local_addr()?.port();
+    silent_listener.set_nonblocking(true)?;
+    let silent_thread = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            match silent_listener.accept() {
+                Ok((_stream, _)) => {
+                    std::thread::sleep(Duration::from_millis(450));
+                    break;
+                }
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("timed out accepting silent Local AI request: {error}"),
+            }
+        }
+    });
+    fs::write(
+        config_dir.join("storm.yml"),
+        format!(
+            "version: 1
+local_ai:
+  - {{name: Synthetic, url: 'http://127.0.0.1:{server_port}', runs_on: gpu}}
+  - {{name: Dead, url: 'http://127.0.0.1:{dead_port}', runs_on: cpu}}
+  - {{name: Silent, url: 'http://127.0.0.1:{silent_port}', runs_on: both}}
+"
+        ),
+    )?;
+    let session = Session::open(&home)?;
+    let started = std::time::Instant::now();
+    let data = session.query("local-ai")?;
+    let elapsed = started.elapsed();
+    assert!(elapsed < Duration::from_secs(1), "query took {elapsed:?}");
+    let rows = data["servers"].as_array().unwrap();
+    assert!(data["computer"]["cpu"]["busy"].is_number());
+    assert!(data["computer"]["cpu"]["total"].is_number());
+    let synthetic = rows.iter().find(|row| row["name"] == "Synthetic").unwrap();
+    assert_eq!(synthetic["state"], "running");
+    assert_eq!(synthetic["model"], "demo.gguf");
+    assert_eq!(synthetic["context"], 8192);
+    assert_eq!(synthetic["writing_average"], 30.85);
+    assert_eq!(synthetic["reading_speed"], 14.5);
+    assert_eq!(synthetic["tokens_written"], 1234);
+    assert!(!data.to_string().contains("prompt_tokens"));
+    assert_eq!(
+        synthetic["writing"],
+        serde_json::json!([{"task":91,"tokens":12}])
+    );
+    assert!(!data.to_string().contains("private fixture"));
+    let dead = rows.iter().find(|row| row["name"] == "Dead").unwrap();
+    assert_eq!(dead["state"], "not running");
+    assert!(dead["writing"].is_null());
+    let silent = rows.iter().find(|row| row["name"] == "Silent").unwrap();
+    assert_eq!(silent["state"], "not running");
+    assert!(silent["writing"].is_null());
+    fs::write(
+        config_dir.join("storm.yml"),
+        "version: 1
+local_ai: [{name: Invalid, url: 'http://192.168.1.5:8080', runs_on: cpu}]
+",
+    )?;
+    let broken = session.query("local-ai")?;
+    assert_eq!(broken["servers"], serde_json::json!([]));
+    assert_eq!(broken["error"], "Local AI settings unavailable");
+    server_thread.join().unwrap();
+    silent_thread.join().unwrap();
+    Ok(())
+}
+
+#[test]
 fn overview_check_never_installs_into_empty_home() -> io::Result<()> {
     let home = TempHome::new();
     let response = Session::open(&home)?.query("update-check")?;
@@ -531,7 +1022,19 @@ fn agents_show_workspace_and_owner_card_choices_without_private_fields() -> io::
     let home = TempHome::new();
     let root = home.path().canonicalize()?;
     fs::create_dir_all(root.join("config/storm"))?;
-    fs::write(root.join("config/storm/storm.yml"),format!("version: 1\nboard: {{repo: example/demo, paused: true}}\nmodels: {{orchestrator: openai-codex/lead:high, coder: anthropic/example, reviewer: '@coder:high'}}\nworkspaces:\n  \"{}\":\n    models: {{coder: openai-codex/other:medium}}\n",root.display()))?;
+    fs::write(
+        root.join("config/storm/storm.yml"),
+        format!(
+            r#"version: 1
+board: {{repo: example/demo, paused: true}}
+models: {{default: anthropic/example, orchestrator: openai-codex/lead:high, coder: anthropic/example, reviewer: '@coder:high'}}
+workspaces:
+  "{}":
+    models: {{default: openai-codex/other:medium, coder: openai-codex/other:medium}}
+"#,
+            root.display()
+        ),
+    )?;
     super::fixture_tool(
         &root.join("data/storm/tools/omp/19.4.8/omp"),
         r#"#!/bin/sh
@@ -552,6 +1055,24 @@ printf '%s\n' '{"number":42,"node_id":"fixture","state":"open","body":"private-f
     )?;
     fs::set_permissions(gh, fs::Permissions::from_mode(0o700))?;
     let session = Session::open(&home)?;
+    let state_path = format!("{}api/state", session.page);
+    let response = request(session.port, "GET", &state_path, &session.auth, "")?;
+    assert_eq!(status(&response), 200);
+    let separator = String::from_utf8_lossy(&[13, 10, 13, 10]);
+    let state_body = response
+        .split_once(separator.as_ref())
+        .ok_or_else(|| io::Error::other("missing state body"))?
+        .1;
+    let state: serde_json::Value = serde_json::from_str(state_body)?;
+    let model_setting = state["configuration"]["settings"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["key"] == "models"))
+        .unwrap();
+    assert_eq!(model_setting["user_models"]["default"], "anthropic/example");
+    assert_eq!(
+        model_setting["workspace_models"]["default"],
+        "openai-codex/other:medium"
+    );
     let workspace = session.query("agents")?;
     let card = session.form("agents", "&card=42")?;
     for view in [&workspace, &card] {

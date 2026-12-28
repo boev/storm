@@ -11,7 +11,7 @@ use std::{
 use sha2::{Digest, Sha256};
 
 use crate::{
-    core::launch_config::{configured_providers, split_effort},
+    core::launch_config::{self, configured_providers, split_effort},
     core::yaml::{self, Value},
     ports::Files,
     usecases::{launch::Request, reconcile::Outcome},
@@ -108,7 +108,11 @@ impl Tools {
         let model = handoff.model(request, settings);
         if let Some(model) = model {
             validate_model(model, synced)?;
-            let (selector, level) = split_effort(model);
+            let (selector, level) = if model.starts_with("llama.cpp/") {
+                (model, None)
+            } else {
+                split_effort(model)
+            };
             if let Some(level) = level
                 .filter(|level| matches!(*level, "off" | "minimal" | "max" | "persistent" | "auto"))
             {
@@ -118,6 +122,7 @@ impl Tools {
             }
         }
         self.environment(&mut command, root, settings, synced, request);
+        apply_local_base_url(&mut command, settings)?;
         command.env("STORM_SESSION_MODEL", model.unwrap_or(""));
         command.env("STRM_EXTENSION_CLI", env::current_exe()?);
         super::bindings::apply(&mut command, home, state, settings)?;
@@ -415,6 +420,15 @@ fn account_label(name: &str) -> &str {
     }
 }
 
+fn apply_local_base_url(command: &mut Command, settings: &Value) -> io::Result<()> {
+    if let Some(address) = launch_config::local_base_url(settings)
+        .map_err(|error| io::Error::other(error.to_string()))?
+    {
+        command.env("LLAMA_CPP_BASE_URL", address);
+    }
+    Ok(())
+}
+
 fn validate_model(model: &str, synced: &Outcome) -> io::Result<()> {
     let overlay = yaml::parse_bytes(&SystemFiles.read(&synced.launch_overlay)?)
         .map_err(|error| io::Error::other(error.to_string()))?;
@@ -491,4 +505,48 @@ pub(crate) fn owned_directory(root: &Path) -> io::Result<PathBuf> {
     let root = root.canonicalize()?;
     sessions::directory(&root)?;
     Ok(root)
+}
+#[cfg(test)]
+mod local_address_tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    fn configured(command: &Command) -> Option<String> {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == OsStr::new("LLAMA_CPP_BASE_URL"))
+            .and_then(|(_, value)| value)
+            .map(|value| value.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn local_model_address_is_attached_only_for_a_matching_entry() {
+        let default = yaml::parse(
+            r#"models: {default: llama.cpp/model-a}
+local_ai: [{name: Other, url: "http://127.0.0.1:8080", runs_on: gpu, model: other}]"#,
+        )
+        .unwrap();
+        let mut command = Command::new("omp");
+        apply_local_base_url(&mut command, &default).unwrap();
+        assert_eq!(configured(&command), None);
+
+        let custom = yaml::parse(
+            r#"models: {default: llama.cpp/model-a}
+local_ai:
+  - {name: Fixture, url: "http://localhost:9123/", runs_on: gpu, model: model-a}
+"#,
+        )
+        .unwrap();
+        let mut command = Command::new("omp");
+        apply_local_base_url(&mut command, &custom).unwrap();
+        assert_eq!(
+            configured(&command).as_deref(),
+            Some("http://127.0.0.1:9123")
+        );
+
+        let subscription = yaml::parse("models: {default: openai-codex/model-a}").unwrap();
+        let mut command = Command::new("omp");
+        apply_local_base_url(&mut command, &subscription).unwrap();
+        assert_eq!(configured(&command), None);
+    }
 }

@@ -212,6 +212,15 @@ fn model_view(provider: &str, selector: &str, row: &Mapping) -> Value {
     let size = size_class(context);
     let (traits, fit, classification) = role_fit(&family, size, &capabilities);
     let cost_class = cost_class(reported_cost_class.as_deref(), &cost);
+    let efforts = row
+        .get("thinking")
+        .and_then(as_sequence)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|value| text(Some(value)))
+        .filter(|value| launch_config::thinking_level(value))
+        .map(|value| Value::String(value.to_owned()))
+        .collect();
     mapping([
         ("provider", Value::String(provider.into())),
         ("selector", Value::String(selector.into())),
@@ -235,6 +244,7 @@ fn model_view(provider: &str, selector: &str, row: &Mapping) -> Value {
             Value::String(pricing.chars().take(40).collect()),
         ),
         ("capabilities", Value::Mapping(capabilities)),
+        ("efforts", Value::Sequence(efforts)),
         ("family", Value::String(family)),
         (
             "size_class",
@@ -616,4 +626,52 @@ fn integer(value: u64) -> Value {
 
 fn catalog_error(message: &'static str) -> io::Error {
     io::Error::other(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::yaml::Value;
+
+    #[test]
+    fn model_view_keeps_only_supported_efforts() {
+        let row: Mapping = [
+            ("provider".into(), Value::String("fixture".into())),
+            ("selector".into(), Value::String("fixture/model".into())),
+            (
+                "thinking".into(),
+                Value::Sequence(vec![
+                    Value::String("low".into()),
+                    Value::String("high".into()),
+                    Value::String("not-supported".into()),
+                ]),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let Value::Mapping(model) = model_view("fixture", "fixture/model", &row) else {
+            panic!("model view must be a mapping");
+        };
+        assert_eq!(
+            model.get("efforts"),
+            Some(&Value::Sequence(vec![
+                Value::String("low".into()),
+                Value::String("high".into()),
+            ]))
+        );
+    }
+
+    #[test]
+    fn model_without_thinking_has_no_efforts() {
+        let row: Mapping = [
+            ("provider".into(), Value::String("fixture".into())),
+            ("selector".into(), Value::String("fixture/model".into())),
+        ]
+        .into_iter()
+        .collect();
+        let Value::Mapping(model) = model_view("fixture", "fixture/model", &row) else {
+            panic!("model view must be a mapping");
+        };
+        assert_eq!(model.get("efforts"), Some(&Value::Sequence(Vec::new())));
+    }
 }

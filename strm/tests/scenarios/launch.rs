@@ -178,6 +178,27 @@ dictation: {end: [over charlie, over and out]}
 }
 
 #[test]
+fn local_llama_model_is_accepted_by_ai_dry_run() -> io::Result<()> {
+    let home = TempHome::new();
+    profile(
+        &home,
+        r#"version: 1
+update: {on_start: off}
+providers: custom
+models: {default: llama.cpp/demo:high}
+local_ai: [{name: Fixture, url: "http://127.0.0.1:8080", runs_on: gpu, model: "demo:high"}]"#,
+    )?;
+    install_fixture(&home)?;
+    let output = fixture_command(selected_binary(), &home)
+        .args(["ai", "--new", "--dry-run", "--model", "llama.cpp/demo:high"])
+        .output()?;
+    let preview = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{preview}");
+    assert!(preview.contains("llama.cpp/demo:high"), "{preview}");
+    Ok(())
+}
+
+#[test]
 fn native_thinking_options_keep_the_model_tag() -> io::Result<()> {
     let home = TempHome::new();
     profile(&home, "version: 1\nupdate: {on_start: off}\n")?;

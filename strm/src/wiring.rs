@@ -213,8 +213,8 @@ fn sync(location: &profile::Location, installed: bool) -> Result<reconcile::Outc
     let settings =
         config::read(&SystemFiles, path, home, root).map_err(|error| error.to_string())?;
     let inputs = omp::inputs(&settings, home, root).map_err(|error| error.to_string())?;
-    let artifacts =
-        launch_config::artifacts(&settings, &inputs).map_err(|error| error.to_string())?;
+    let artifacts = launch_config::validate_launch_profile(&settings, &inputs)
+        .map_err(|error| error.to_string())?;
     let integrations = installed.then(|| reconcile::Integrations {
         shell: profile::shell(home),
         lock: profile::install_lock(home),
@@ -714,7 +714,7 @@ impl LaunchHost for SystemLaunch {
             let warnings = self.tools.sign_in_warnings(&self.location.home, &settings);
             Ok::<_, io::Error>((inputs, warnings))
         })?;
-        let artifacts = launch_config::artifacts(&settings, &inputs)
+        let artifacts = launch_config::validate_launch_profile(&settings, &inputs)
             .map_err(|error| io::Error::other(error.to_string()))?;
         let synced = reconcile::run(&SystemFiles, &self.state, artifacts, None)
             .map_err(|error| io::Error::other(error.to_string()))?;

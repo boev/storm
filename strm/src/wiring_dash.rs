@@ -3,6 +3,7 @@ use std::{ffi::OsString, io};
 use crate::{
     adapters::{dash as http, files::SystemFiles, profile},
     core::launch_config,
+    ports::SetupHost,
     usecases::{config::Location, dash, ResultView},
 };
 
@@ -56,6 +57,12 @@ fn serve(port: u16) -> io::Result<()> {
                     .unwrap_or_else(|_| serde_json::json!({"error":"Agent settings unavailable"})),
                 "/api/usage" => crate::adapters::usage::snapshot(&profile.home)
                     .unwrap_or_else(|_| serde_json::json!({"error": "Provider usage unavailable"})),
+                "/api/main-model" => {
+                    let host = crate::adapters::setup::Host { location: &profile };
+                    let catalog = host.catalog().ok();
+                    crate::adapters::subscription_ai::snapshot(&profile, catalog.as_ref())
+                }
+                "/api/local-ai" => crate::adapters::local_ai::snapshot(&profile.profile),
                 "/api/update-check" => match crate::wiring::check_update() {
                     Ok(status) => serde_json::json!({"status": status}),
                     Err(_) => serde_json::json!({"error": "Update check unavailable"}),
@@ -65,8 +72,23 @@ fn serve(port: u16) -> io::Result<()> {
             .to_string()
         },
         |key, value, workspace| {
-            dash::set(&SystemFiles, location(), key, value, workspace)?;
-            if key == "models" {
+            if key == "main-model" {
+                let catalog = if value.starts_with("llama.cpp/") {
+                    None
+                } else {
+                    let host = crate::adapters::setup::Host { location: &profile };
+                    host.catalog().ok()
+                };
+                dash::set_main_model(
+                    &SystemFiles,
+                    location(),
+                    value,
+                    catalog.as_ref().unwrap_or(&crate::core::yaml::Value::Null),
+                )?;
+            } else {
+                dash::set(&SystemFiles, location(), key, value, workspace)?;
+            }
+            if key == "models" || key == "main-model" {
                 crate::wiring_setup::refresh_models(&profile)?;
             }
             Ok(())

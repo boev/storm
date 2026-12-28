@@ -2,7 +2,7 @@ use super::config::{self, Location, ReadError};
 use crate::{
     core::{
         config::OMP_FEATURES,
-        config_format::flow,
+        config_format::{dump, flow},
         skill::contains_secret,
         yaml::{Mapping, Value},
     },
@@ -118,6 +118,189 @@ pub(crate) fn set(
         .map_err(|error| safe_error(&error))
 }
 
+pub(crate) fn set_main_model(
+    files: &dyn Files,
+    location: Location<'_>,
+    selection: &str,
+    catalog: &Value,
+) -> Result<(), String> {
+    if !SETTINGS
+        .iter()
+        .any(|(key, _, editable)| *key == "models" && *editable)
+    {
+        return Err("Main model cannot be edited in the dashboard".into());
+    }
+    let local_selector = selection.starts_with("llama.cpp/");
+    let (selector, effort) = if local_selector {
+        (selection, None)
+    } else {
+        crate::core::launch_config::split_effort(selection)
+    };
+    if selector.is_empty() || !safe_label(selector) {
+        return Err("Choose a model from the available model list".into());
+    }
+    let mut supported_efforts = Vec::new();
+    if local_selector {
+        let id = selector.strip_prefix("llama.cpp/").unwrap_or_default();
+        if id.is_empty() {
+            return Err("Choose a configured local model".into());
+        }
+    } else {
+        let catalog = as_mapping(catalog)
+            .ok_or_else(|| "Choose a model from the available model list".to_owned())?;
+        let rows = sequence(catalog.get("models"));
+        let Some(row) = rows
+            .into_iter()
+            .flatten()
+            .filter_map(as_mapping)
+            .find(|row| text(row.get("selector")) == Some(selector))
+        else {
+            return Err("Choose a model from the available model list".into());
+        };
+        let provider = text(row.get("provider"))
+            .ok_or_else(|| "Choose a model from the available model list".to_owned())?;
+        let signed_in = sequence(catalog.get("providers"))
+            .into_iter()
+            .flatten()
+            .filter_map(as_mapping)
+            .any(|entry| {
+                text(entry.get("provider")) == Some(provider)
+                    && text(entry.get("auth_status")) == Some("signed in")
+            });
+        if !signed_in {
+            return Err("Sign in to this provider before choosing its model".into());
+        }
+        supported_efforts = sequence(row.get("efforts"))
+            .into_iter()
+            .flatten()
+            .filter_map(|value| text(Some(value)))
+            .collect();
+    }
+    if effort.is_some_and(|level| !supported_efforts.contains(&level)) {
+        return Err("Choose an effort level supported by this model".into());
+    }
+    let saved_selector = if effort.is_some() {
+        selection.to_owned()
+    } else {
+        selector.to_owned()
+    };
+    let root = location.root;
+    let home = location.home;
+
+    config::update_visible(files, location, |profile, effective| {
+        let effective_value = effective;
+        let effective = as_mapping(effective_value).ok_or_else(|| {
+            crate::core::config::ConfigError::Invalid("Storm settings are unavailable".into())
+        })?;
+        let effective_models = mapping(effective, "models").ok_or_else(|| {
+            crate::core::config::ConfigError::Invalid("models must be a mapping".into())
+        })?;
+        let choice = text(effective.get("providers")).unwrap_or("both");
+        let mut next_models = effective_models.clone();
+        next_models.insert("default".into(), Value::String(saved_selector.clone()));
+
+        let has_orchestrator = effective_models.contains_key("orchestrator");
+        if local_selector {
+            crate::core::config::validate_local_ai(effective)?;
+            let id = selector.strip_prefix("llama.cpp/").unwrap_or_default();
+            let configured = sequence(effective.get("local_ai"))
+                .into_iter()
+                .flatten()
+                .filter_map(as_mapping)
+                .any(|row| text(row.get("model")) == Some(id));
+            if !configured {
+                return Err(crate::core::config::ConfigError::Invalid(
+                    "Choose a model configured in local_ai".into(),
+                ));
+            }
+        }
+        let board_accepts_model = crate::adapters::board_host::dashboard_model_permitted(
+            selector,
+            effective_value,
+            catalog,
+        );
+        if has_orchestrator && board_accepts_model {
+            next_models.insert("orchestrator".into(), Value::String(saved_selector.clone()));
+        }
+
+        let mut user_models = mapping(profile, "models").cloned().unwrap_or_default();
+        let previous_user_models = user_models.clone();
+        user_models.insert("default".into(), Value::String(saved_selector.clone()));
+        if has_orchestrator && board_accepts_model {
+            user_models.insert("orchestrator".into(), Value::String(saved_selector.clone()));
+        }
+
+        let switches_to_custom = local_selector && matches!(choice, "both" | "claude" | "openai");
+        if switches_to_custom
+            && crate::core::config::raw_workspace_settings(profile, root)
+                .map_err(|error| crate::core::config::ConfigError::Invalid(error.to_string()))?
+                .is_some_and(|workspace| workspace.contains_key("providers"))
+        {
+            return Err(crate::core::config::ConfigError::Invalid(
+                "Workspace provider settings prevent a local model change".into(),
+            ));
+        }
+        if switches_to_custom {
+            let mut dropped = std::collections::BTreeSet::new();
+            for providers in [
+                crate::core::launch_config::custom_switch_drops(
+                    choice,
+                    effective_models,
+                    &next_models,
+                )?,
+                crate::core::launch_config::custom_switch_drops(
+                    choice,
+                    &previous_user_models,
+                    &user_models,
+                )?,
+            ] {
+                dropped.extend(providers);
+            }
+            if !dropped.is_empty() {
+                return Err(crate::core::config::ConfigError::Invalid(format!(
+                    "Cannot switch providers to custom; it would disable {}",
+                    dropped.into_iter().collect::<Vec<_>>().join(", ")
+                )));
+            }
+        }
+
+        profile.insert("models".into(), Value::Mapping(user_models));
+        if switches_to_custom {
+            profile.insert("providers".into(), Value::String("custom".into()));
+        }
+        let serialized = dump(profile, "");
+        let candidate = crate::core::config::effective(serialized.as_bytes(), home, root)?;
+        crate::core::launch_config::validate_launch_profile(
+            &candidate,
+            &crate::core::launch_config::Inputs::default(),
+        )?;
+        let candidate_settings = as_mapping(&candidate).ok_or_else(|| {
+            crate::core::config::ConfigError::Invalid("Storm settings are unavailable".into())
+        })?;
+        let candidate_models = mapping(candidate_settings, "models").ok_or_else(|| {
+            crate::core::config::ConfigError::Invalid("models must be a mapping".into())
+        })?;
+        let admitted = crate::core::launch_config::selected_providers(
+            text(candidate_settings.get("providers")).unwrap_or("both"),
+            candidate_models,
+        )?;
+        let selected_provider = saved_selector.split_once('/').map(|(provider, _)| provider);
+        if selected_provider.is_some_and(|provider| {
+            admitted.as_ref().is_some_and(|providers| {
+                !providers
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(provider))
+            })
+        }) {
+            return Err(crate::core::config::ConfigError::Invalid(
+                "The main model is not admitted by providers".into(),
+            ));
+        }
+        Ok(())
+    })
+    .map_err(|error| safe_error(&error))
+}
+
 fn present((mut row, &(key, description, editable)): (Mapping, &(&str, &str, bool))) -> Value {
     let user = row.remove("user_value");
     let workspace = row.remove("workspace_value");
@@ -160,7 +343,8 @@ fn present((mut row, &(key, description, editable)): (Mapping, &(&str, &str, boo
         } else {
             current
         };
-        let editor = flow(user.as_ref().unwrap_or(user_default), false);
+        let user_models = user.as_ref().unwrap_or(user_default).clone();
+        let editor = flow(&user_models, false);
         let empty_map = Value::Mapping(Mapping::default());
         let inherited = if matches!(
             key,
@@ -171,17 +355,50 @@ fn present((mut row, &(key, description, editable)): (Mapping, &(&str, &str, boo
         } else {
             current
         };
-        if row.get("workspace") == Some(&Value::Bool(true)) {
-            row.insert(
-                "workspace_editor".into(),
-                Value::String(flow(workspace.as_ref().unwrap_or(inherited), false)),
-            );
+        let workspace_editor = (row.get("workspace") == Some(&Value::Bool(true)))
+            .then(|| Value::String(flow(workspace.as_ref().unwrap_or(inherited), false)));
+        if let Some(workspace_editor) = workspace_editor {
+            row.insert("workspace_editor".into(), workspace_editor);
+        }
+        if key == "models" {
+            row.insert("user_models".into(), user_models);
+            if let Some(workspace) = workspace.as_ref() {
+                row.insert("workspace_models".into(), workspace.clone());
+            }
         }
         row.insert("editor".into(), Value::String(editor));
     }
     row.insert("changed".into(), Value::Bool(changed));
     row.insert("description".into(), Value::String(description.into()));
     Value::Mapping(row)
+}
+
+fn as_mapping(value: &Value) -> Option<&Mapping> {
+    if let Value::Mapping(map) = value {
+        Some(map)
+    } else {
+        None
+    }
+}
+
+fn mapping<'a>(parent: &'a Mapping, key: &str) -> Option<&'a Mapping> {
+    parent.get(key).and_then(as_mapping)
+}
+
+fn sequence(value: Option<&Value>) -> Option<&[Value]> {
+    if let Some(Value::Sequence(items)) = value {
+        Some(items)
+    } else {
+        None
+    }
+}
+
+fn text(value: Option<&Value>) -> Option<&str> {
+    if let Some(Value::String(value)) = value {
+        Some(value)
+    } else {
+        None
+    }
 }
 
 fn visible(value: &Value) -> bool {
