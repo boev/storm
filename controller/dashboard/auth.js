@@ -32,8 +32,9 @@ form.addEventListener('submit', async event => {
     code.value = '';
     const response = await fetch('/auth', {method: 'POST', cache: 'no-store',
       headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body});
+    if (!response.ok && await resume()) return;
     if (response.status === 403) throw new Error('Open this link as the user who runs strm dash.');
-    if (!response.ok) throw new Error('Invalid or already used code. Restart strm dash.');
+    if (!response.ok) throw new Error('Invalid or already used code. Run strm dash again.');
     if (!await openDashboard(response.headers.get('Location'))) {
       throw new Error('Session cookie unavailable. Enable cookies and restart strm dash.');
     }
@@ -56,8 +57,8 @@ async function resume() {
   } catch (failure) { error.textContent = failure.message; }
   return false;
 }
-resume().then(opened => {
-  if (opened || !link) return;
+// Use up the code even when this browser is already signed in.
+if (link) {
   code.value = link[1];
   form.requestSubmit();
-});
+} else resume();

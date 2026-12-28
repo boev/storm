@@ -3,7 +3,7 @@ use std::{
     ffi::OsString,
     fs,
     io::{self, BufRead, BufReader, Read, Write},
-    net::{Ipv4Addr, TcpStream},
+    net::{Ipv4Addr, TcpListener, TcpStream},
     process::{Child, Stdio},
     time::Duration,
 };
@@ -47,13 +47,21 @@ fn start_dashboard(
     binary: &OsString,
     home: &TempHome,
 ) -> io::Result<(Dashboard, u16, String, String)> {
+    start_dashboard_on(binary, home, 0)
+}
+
+fn start_dashboard_on(
+    binary: &OsString,
+    home: &TempHome,
+    port: u16,
+) -> io::Result<(Dashboard, u16, String, String)> {
     let mut child = Dashboard(
         fixture_command(binary, home)
             .env(
                 "PATH",
                 format!("{}/bin:/usr/bin:/bin", home.path().display()),
             )
-            .args(["dash", "--port", "0"])
+            .args(["dash", "--port", &port.to_string()])
             .stdout(Stdio::piped())
             .spawn()?,
     );
@@ -84,6 +92,51 @@ fn post(port: u16, path: &str, headers: &str, origin: &str, body: &str) -> io::R
         &format!("{headers}Origin: {origin}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n", body.len()),
         body,
     )
+}
+
+#[test]
+fn a_second_start_links_to_the_running_dashboard() -> io::Result<()> {
+    let home = TempHome::new();
+    let binary = OsString::from(env!("CARGO_BIN_EXE_strm"));
+    let free = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let port = free.local_addr()?.port();
+    drop(free);
+    let (dashboard, _, origin, first) = start_dashboard_on(&binary, &home, port)?;
+    let host = format!("Host: localhost:{port}\r\n");
+    let sign_in = |code: &str| {
+        post(port, "/auth", &host, &origin, &format!("token={code}")).map(|r| status(&r))
+    };
+    let again = || {
+        fixture_command(&binary, &home)
+            .args(["dash", "--port", &port.to_string()])
+            .output()
+    };
+    let code = || -> io::Result<String> {
+        let output = again()?;
+        assert!(output.status.success());
+        let link = String::from_utf8_lossy(&output.stdout).into_owned();
+        link.trim_end()
+            .strip_prefix(&format!("{origin}/#code="))
+            .map(str::to_owned)
+            .ok_or_else(|| io::Error::other("missing link to the running dashboard"))
+    };
+
+    assert_eq!(code()?, first);
+    assert_eq!(sign_in(&first)?, 204);
+    let second = code()?;
+    assert_ne!(second, first);
+    assert_eq!(sign_in(&first)?, 401);
+    assert_eq!(sign_in(&second)?, 204);
+
+    // Another program on the port must not receive the code left behind.
+    drop(dashboard);
+    let _other = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    let output = again()?;
+    assert_eq!(output.status.code(), Some(1));
+    let text = [output.stdout, output.stderr].concat();
+    let text = String::from_utf8_lossy(&text);
+    assert!(text.contains("is in use") && !text.contains("#code="));
+    Ok(())
 }
 
 #[test]

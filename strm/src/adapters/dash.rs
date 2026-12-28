@@ -1,12 +1,16 @@
 use std::fs::File;
 use std::io::{self, IsTerminal, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
-use std::os::unix::process::CommandExt;
+use std::os::unix::{fs::FileExt, process::CommandExt};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::core::{config_format::flow, yaml::Value};
 use rustix::event::{poll, PollFd, PollFlags};
+use rustix::fs::{flock, FlockOperation};
+
+use super::files::SystemFiles;
 
 const AUTH_HTML: &[u8] = include_bytes!("../../../controller/dashboard/auth.html");
 const AUTH_JS: &[u8] = include_bytes!("../../../controller/dashboard/auth.js");
@@ -35,7 +39,7 @@ fn bind_loopback(ip: IpAddr, port: u16) -> io::Result<TcpListener> {
         if e.kind() == io::ErrorKind::AddrInUse {
             io::Error::new(
                 e.kind(),
-                format!("Port {port} is in use. Choose another with strm dash --port PORT."),
+                format!("Port {port} is in use. If it is an older dashboard, open http://localhost:{port}/ or stop it with Ctrl+C. Otherwise choose another port with strm dash --port PORT."),
             )
         } else {
             e
@@ -45,6 +49,7 @@ fn bind_loopback(ip: IpAddr, port: u16) -> io::Result<TcpListener> {
 
 pub(crate) fn serve(
     port: u16,
+    state_dir: &Path,
     css: &[u8],
     state: impl Fn() -> String,
     query: impl Fn(&str, Option<u32>) -> String,
@@ -52,7 +57,17 @@ pub(crate) fn serve(
 ) -> io::Result<()> {
     // Browsers may prefer ::1 for localhost. Never direct a login to a port
     // owned by a different service on the other loopback address.
-    let ipv4 = bind_loopback(Ipv4Addr::LOCALHOST.into(), port)?;
+    let ipv4 = match bind_loopback(Ipv4Addr::LOCALHOST.into(), port) {
+        Err(error) if error.kind() == io::ErrorKind::AddrInUse => {
+            let code = running_code(&code_path(state_dir, port)).ok_or(error)?;
+            return show_link(&origin(port), &code);
+        }
+        other => other?,
+    };
+    // Nobody can ask again for a port that was picked at random.
+    let code_file = (port != 0)
+        .then(|| hold_code_file(&code_path(state_dir, port)))
+        .flatten();
     let port = ipv4.local_addr()?.port();
     let ipv6 = match bind_loopback(Ipv6Addr::LOCALHOST.into(), port) {
         Ok(listener) => Some(listener),
@@ -75,22 +90,10 @@ pub(crate) fn serve(
     let csrf = random_token::<32>()?;
     let session = random_token::<32>()?;
     let cookie_name = format!("storm_session_{port}");
-    let host = if port == 80 {
-        "localhost".to_owned()
-    } else {
-        format!("localhost:{port}")
-    };
-    let origin = format!("http://{host}");
-    // Browsers never send the part after `#`, and the page removes it at once.
-    let link = format!("{origin}/#code={login_token}");
-    {
-        let mut stdout = io::stdout().lock();
-        writeln!(stdout, "{link}")?;
-        stdout.flush()?;
-    }
-    if io::stdout().is_terminal() && has_desktop(|name| std::env::var_os(name)) {
-        open_browser(link);
-    }
+    let origin = origin(port);
+    let host = origin.trim_start_matches("http://");
+    save_code(code_file.as_ref(), &login_token);
+    show_link(&origin, &login_token)?;
     let mut styles = Vec::with_capacity(css.len() + THEME_CSS.len() + APP_CSS.len());
     styles.extend_from_slice(css);
     styles.extend_from_slice(THEME_CSS);
@@ -114,7 +117,7 @@ pub(crate) fn serve(
             let _ = stream.set_write_timeout(Some(REQUEST_TIMEOUT));
             let _ = handle(
                 &mut stream,
-                &host,
+                host,
                 &scope,
                 &origin,
                 &cookie_name,
@@ -126,9 +129,62 @@ pub(crate) fn serve(
                 &query,
                 &set,
             );
+            if login_token.is_empty() {
+                login_token = random_token::<16>()?;
+                save_code(code_file.as_ref(), &login_token);
+            }
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
     }
+}
+
+fn origin(port: u16) -> String {
+    if port == 80 {
+        "http://localhost".to_owned()
+    } else {
+        format!("http://localhost:{port}")
+    }
+}
+
+/// Browsers never send the part after `#`, and the page removes it at once.
+fn show_link(origin: &str, code: &str) -> io::Result<()> {
+    let link = format!("{origin}/#code={code}");
+    let mut stdout = io::stdout().lock();
+    writeln!(stdout, "{link}")?;
+    stdout.flush()?;
+    if stdout.is_terminal() && has_desktop(|name| std::env::var_os(name)) {
+        open_browser(&link);
+    }
+    Ok(())
+}
+
+fn code_path(state_dir: &Path, port: u16) -> PathBuf {
+    state_dir.join(format!(".dash-{port}.code"))
+}
+
+/// The lock lasts as long as the dashboard, so a left-over code is never shown.
+fn hold_code_file(path: &Path) -> Option<File> {
+    let file = SystemFiles::open_lock(path).ok()?;
+    flock(&file, FlockOperation::NonBlockingLockExclusive).ok()?;
+    Some(file.into())
+}
+
+/// Every code has the same length. Without the file only a second start fails.
+fn save_code(file: Option<&File>, code: &str) {
+    if let Some(file) = file {
+        let _ = file.write_all_at(code.as_bytes(), 0);
+    }
+}
+
+fn running_code(path: &Path) -> Option<String> {
+    let file = SystemFiles::open_regular(path).ok()?;
+    if flock(&file, FlockOperation::NonBlockingLockShared) != Err(rustix::io::Errno::WOULDBLOCK) {
+        return None;
+    }
+    let mut code = [0; 32];
+    file.read_exact_at(&mut code, 0).ok()?;
+    let code = String::from_utf8(code.into()).ok()?;
+    code.bytes().all(|b| b.is_ascii_hexdigit()).then_some(code)
 }
 
 /// The process list shows the opened link to other users for a moment.
@@ -166,17 +222,19 @@ fn has_desktop(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
 }
 
 /// The printed link stays the fallback, so a failure here is not an error.
-fn open_browser(link: String) {
-    std::thread::spawn(move || {
-        // Its own process group: Ctrl+C stops the dashboard, not the browser.
-        let _ = Command::new("xdg-open")
-            .arg(link)
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    });
+fn open_browser(link: &str) {
+    // Its own process group: Ctrl+C stops the dashboard, not the browser.
+    let opener = Command::new("xdg-open")
+        .arg(link)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    // It can run as long as the browser, which waits for this server.
+    if let Ok(mut opener) = opener {
+        std::thread::spawn(move || opener.wait());
+    }
 }
 
 fn random_token<const N: usize>() -> io::Result<String> {

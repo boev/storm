@@ -44,6 +44,7 @@ fn serve(port: u16) -> io::Result<()> {
         launch_config::dashboard_css().map_err(|error| io::Error::other(error.to_string()))?;
     http::serve(
         port,
+        &profile::state(&profile.home),
         &css,
         || dash::state(&SystemFiles, &location()),
         |path, card| {

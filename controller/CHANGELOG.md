@@ -1,7 +1,7 @@
 # Storm AI changelog
 
 ## Unreleased
-- **Dashboard.** `strm dash` opens in your browser and signs in by itself. Without a browser, or over SSH, it prints a link that works once.
+- **Dashboard.** `strm dash` opens in your browser and signs in by itself. Without a browser, or over SSH, it prints a link that works once. If the dashboard is already running, `strm dash` opens that one with a new link.
 - **Local AI.** Monitor configured loopback model servers, live token rates and local hardware in the dashboard. Optional router model IDs are inspected without loading or waking models that are not loaded. Configure up to eight servers under `local_ai` in `storm.yml`.
 - **Subscription AI.** View signed-in provider status, plans, usage windows and model roles. Choose Chats and connected Board models separately; Board choices follow its model rules, and changes preserve the other role. Configured local models are available for Chats. Config groups Subscription AI, Local AI and All settings. `#usage` opens Subscription AI.
 - Releases before this one refuse local AI settings or a local main model; remove `local_ai` and select a subscription main model before going back.

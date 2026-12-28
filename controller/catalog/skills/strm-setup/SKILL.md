@@ -20,7 +20,7 @@ Use Normal for work that needs the person's input. Humanless lets the agent expl
 
 - To inspect a setting, open **Config** in the dashboard or read `effective` in `strm config --json`. For example, `strm config --json | jq .effective.view` shows the chat view.
 - Installation trouble: check `strm doctor --json`, `strm config --json` and, for provider questions, `strm models --json`. Report only relevant non-sensitive fields. A healthy installation doesn't prove a live model call will work. Never make a billed test call without approval.
-- For manual edits, run `strm dash`. It opens in the browser or prints a link that works once. In **Config**, start with changed settings; **Show all** includes defaults. Check the user or workspace scope before saving. Never paste the link into chat.
+- For manual edits, run `strm dash`. It opens in the browser or prints a link that works once. Run it again for a new link to the same dashboard. In **Config**, start with changed settings; **Show all** includes defaults. Check the user or workspace scope before saving. Never paste the link into chat.
 - For managed updates use `strm update --check`. Run `strm update` only when requested. Restart open chats to use the new build.
 
 ## Assistant-guided changes
