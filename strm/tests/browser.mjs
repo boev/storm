@@ -187,7 +187,9 @@ const flows = {
     await until('the Board model', () => effective().models.orchestrator === 'openai-codex/coder:high');
     assert.equal(effective().models.default, 'openai-codex/coder', 'Chats keep their model');
 
-    await until('the saved Board model on the page', async () => (await page.text('.main-model-current')).includes('high'));
+    // The preview shows the choice before it is saved; the closed editor means that the page has it.
+    await until('the closed editor', () => page.run(() => document.querySelector('.main-model-editor')?.hidden));
+    assert((await page.text('.main-model-current')).includes('Effort high'));
     await page.click('Change Chats model');
     await page.fill('Model', 'llama.cpp/demo');
     await page.sees('Providers: both → custom');
