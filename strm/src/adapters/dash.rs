@@ -46,7 +46,7 @@ pub(crate) fn serve(
     css: &[u8],
     state: impl Fn() -> String,
     query: impl Fn(&str, Option<u32>) -> String,
-    set: impl Fn(&str, &str, bool) -> Result<(), String>,
+    set: impl Fn(&str, &str, bool, &str) -> Result<(), String>,
 ) -> io::Result<()> {
     // Browsers may prefer ::1 for localhost. Never direct a login to a port
     // owned by a different service on the other loopback address.
@@ -328,7 +328,7 @@ fn handle(
     css: &[u8],
     state: &impl Fn() -> String,
     query: &impl Fn(&str, Option<u32>) -> String,
-    set: &impl Fn(&str, &str, bool) -> Result<(), String>,
+    set: &impl Fn(&str, &str, bool, &str) -> Result<(), String>,
 ) -> io::Result<()> {
     let request = match read_request(stream) {
         Ok(request) => request,
@@ -460,8 +460,7 @@ fn handle(
         ("GET", "/") => {
             let html = String::from_utf8_lossy(INDEX_HTML)
                 .replace("__CSRF__", csrf)
-                .replace("__BASE__", scope)
-                .replacen("<body>", "<body data-native-dashboard>", 1);
+                .replace("__BASE__", scope);
             response(
                 stream,
                 200,
@@ -538,7 +537,7 @@ fn handle(
                 != if config {
                     4
                 } else if main_model {
-                    2
+                    3
                 } else {
                     1 + usize::from(card.is_some())
                 }
@@ -564,7 +563,16 @@ fn handle(
                         None,
                     );
                 };
-                return match set("main-model", selector, false) {
+                let Some(role) = get("role") else {
+                    return response(
+                        stream,
+                        400,
+                        "application/json",
+                        br#"{"error":"role required"}"#,
+                        None,
+                    );
+                };
+                return match set("main-model", selector, false, role) {
                     Ok(()) => response(stream, 200, "application/json", br#"{"ok":true}"#, None),
                     Err(error) => {
                         let body = format!("{{\"error\":{}}}", flow(&Value::String(error), true));
@@ -605,7 +613,7 @@ fn handle(
                     )
                 }
             };
-            match set(key, value, workspace) {
+            match set(key, value, workspace, "") {
                 Ok(()) => response(stream, 200, "application/json", br#"{"ok":true}"#, None),
                 Err(error) => {
                     let body = format!("{{\"error\":{}}}", flow(&Value::String(error), true));

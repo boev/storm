@@ -511,6 +511,13 @@ fn main_model_api_saves_atomically_and_preserves_provider_roles() -> io::Result<
     let response = request(session.port, "GET", &api, &session.auth, "")?;
     assert_eq!(status(&response), 200);
     assert!(!response.contains("private-fixture"));
+    let body = response
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| io::Error::other("missing catalog body"))?
+        .1;
+    let catalog: serde_json::Value = serde_json::from_str(body)?;
+    assert_eq!(catalog["board_connected"], serde_json::Value::Bool(false));
+    assert!(catalog.get("board_models").is_none());
     assert!(response.contains("Fixture"));
     assert!(response.contains(r#""id":"demo""#));
     assert_eq!(
@@ -529,7 +536,10 @@ fn main_model_api_saves_atomically_and_preserves_provider_roles() -> io::Result<
         &api,
         &session.auth,
         &session.origin,
-        &format!("csrf={}&selector=llama.cpp/not-configured", session.csrf),
+        &format!(
+            "csrf={}&role=default&selector=llama.cpp/not-configured",
+            session.csrf
+        ),
     )?;
     assert_eq!(status(&invalid), 400);
     assert_eq!(fs::read_to_string(&profile)?, original);
@@ -539,7 +549,7 @@ fn main_model_api_saves_atomically_and_preserves_provider_roles() -> io::Result<
         &api,
         &session.auth,
         &session.origin,
-        "csrf=wrong&selector=llama.cpp/demo",
+        "csrf=wrong&role=default&selector=llama.cpp/demo",
     )?;
     assert_eq!(status(&rejected_csrf), 403);
     assert_eq!(fs::read_to_string(&profile)?, original);
@@ -549,7 +559,7 @@ fn main_model_api_saves_atomically_and_preserves_provider_roles() -> io::Result<
         &api,
         &session.auth,
         &session.origin,
-        &format!("csrf={}&selector=llama.cpp/demo", session.csrf),
+        &format!("csrf={}&role=default&selector=llama.cpp/demo", session.csrf),
     )?;
     assert_eq!(status(&saved_response), 200, "{saved_response}");
     let (_, saved_body) = saved_response
@@ -588,7 +598,10 @@ fn main_model_api_saves_atomically_and_preserves_provider_roles() -> io::Result<
         &api,
         &session.auth,
         &session.origin,
-        &format!("csrf={}&selector=anthropic/reviewer", session.csrf),
+        &format!(
+            "csrf={}&role=default&selector=anthropic/reviewer",
+            session.csrf
+        ),
     )?;
     assert_eq!(status(&subscription), 200, "{subscription}");
     let subscribed = yaml::parse(&fs::read_to_string(&profile)?)
@@ -624,7 +637,10 @@ local_ai:
         &blocked_api,
         &blocked_session.auth,
         &blocked_session.origin,
-        &format!("csrf={}&selector=llama.cpp/demo", blocked_session.csrf),
+        &format!(
+            "csrf={}&role=default&selector=llama.cpp/demo",
+            blocked_session.csrf
+        ),
     )?;
     assert_eq!(status(&refused), 200, "{refused}");
     let kept = yaml::parse(&fs::read_to_string(&blocked_profile)?)
@@ -650,7 +666,10 @@ models: {default: anthropic/reviewer}
         &blocked_api,
         &blocked_session.auth,
         &blocked_session.origin,
-        &format!("csrf={}&selector=openai-codex/coder", blocked_session.csrf),
+        &format!(
+            "csrf={}&role=default&selector=openai-codex/coder",
+            blocked_session.csrf
+        ),
     )?;
     assert_eq!(status(&scoped_refused), 400);
     assert!(scoped_refused.contains("not admitted"));
@@ -666,7 +685,10 @@ models: {default: openai-codex/coder, coder: openai-codex/coder}
         &blocked_api,
         &blocked_session.auth,
         &blocked_session.origin,
-        &format!("csrf={}&selector=openai/direct", blocked_session.csrf),
+        &format!(
+            "csrf={}&role=default&selector=openai/direct",
+            blocked_session.csrf
+        ),
     )?;
     assert_eq!(status(&openai_refused), 400);
     assert!(openai_refused.contains("not admitted"));
@@ -682,7 +704,10 @@ models: {default: openai-codex/coder}
         &blocked_api,
         &blocked_session.auth,
         &blocked_session.origin,
-        &format!("csrf={}&selector=anthropic/reviewer", blocked_session.csrf),
+        &format!(
+            "csrf={}&role=default&selector=anthropic/reviewer",
+            blocked_session.csrf
+        ),
     )?;
     assert_eq!(status(&custom_accepted), 200, "{custom_accepted}");
     let saved = yaml::parse(&fs::read_to_string(&blocked_profile)?)
@@ -721,7 +746,10 @@ models: {default: openai-codex/coder, orchestrator: openai-codex/coder}
         &api,
         &session.auth,
         &session.origin,
-        &format!("csrf={}&selector=anthropic/reviewer", session.csrf),
+        &format!(
+            "csrf={}&role=default&selector=anthropic/reviewer",
+            session.csrf
+        ),
     )?;
     assert_eq!(status(&response), 200, "{response}");
     let saved = yaml::parse(&fs::read_to_string(&profile)?)
@@ -750,32 +778,73 @@ fn board_model_permission_controls_orchestrator_updates() -> io::Result<()> {
     let config_dir = home.path().join("config/storm");
     fs::create_dir_all(&config_dir)?;
     let profile = config_dir.join("storm.yml");
-    fs::write(
-        &profile,
-        r#"version: 1
-providers: both
-models: {default: openai-codex/coder, orchestrator: openai-codex/coder, coder: openai-codex/coder}
-"#,
-    )?;
+    let original = r#"version: 1
+providers: custom
+models: {default: openai-codex/coder, orchestrator: openai-codex/older, coder: openai-codex/coder}
+board: {repo: fixture/repo}
+"#;
+    fs::write(&profile, original)?;
     let session = Session::open(&home)?;
     let api = format!("{}api/main-model", session.page);
-    let save = |selector: &str| {
+    let catalog = request(session.port, "GET", &api, &session.auth, "")?;
+    assert_eq!(status(&catalog), 200);
+    let catalog = catalog
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| io::Error::other("missing catalog body"))?
+        .1;
+    let catalog: serde_json::Value = serde_json::from_str(catalog)?;
+    assert_eq!(catalog["board_connected"], serde_json::Value::Bool(true));
+    assert_eq!(
+        catalog["board_models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|model| model["selector"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["openai-codex/coder"]
+    );
+    let save = |role: &str, selector: &str| {
         post(
             session.port,
             &api,
             &session.auth,
             &session.origin,
-            &format!("csrf={}&selector={selector}", session.csrf),
+            &format!("csrf={}&role={role}&selector={selector}", session.csrf),
         )
     };
-    let claude = save("anthropic/reviewer")?;
-    assert_eq!(status(&claude), 200, "{claude}");
-    let after_claude = yaml::parse(&fs::read_to_string(&profile)?)
+    let chat = save("default", "anthropic/reviewer")?;
+    assert_eq!(status(&chat), 200, "{chat}");
+    let after_chat = yaml::parse(&fs::read_to_string(&profile)?)
         .map_err(|error| io::Error::other(error.to_string()))?;
-    let Value::Mapping(after_claude) = after_claude else {
+    let Value::Mapping(after_chat) = after_chat else {
         return Err(io::Error::other("expected profile mapping"));
     };
-    let Some(Value::Mapping(models)) = after_claude.get("models") else {
+    let Some(Value::Mapping(models)) = after_chat.get("models") else {
+        return Err(io::Error::other("expected model mapping"));
+    };
+    assert_eq!(
+        models.get("default"),
+        Some(&Value::String("anthropic/reviewer".into()))
+    );
+    assert_eq!(
+        models.get("orchestrator"),
+        Some(&Value::String("openai-codex/older".into()))
+    );
+    let after_chat_text = fs::read_to_string(&profile)?;
+
+    let refused = save("orchestrator", "anthropic/reviewer")?;
+    assert_eq!(status(&refused), 400, "{refused}");
+    assert!(refused.contains("accepted by the board"));
+    assert_eq!(fs::read_to_string(&profile)?, after_chat_text);
+
+    let board = save("orchestrator", "openai-codex/coder")?;
+    assert_eq!(status(&board), 200, "{board}");
+    let after_board = yaml::parse(&fs::read_to_string(&profile)?)
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    let Value::Mapping(after_board) = after_board else {
+        return Err(io::Error::other("expected profile mapping"));
+    };
+    let Some(Value::Mapping(models)) = after_board.get("models") else {
         return Err(io::Error::other("expected model mapping"));
     };
     assert_eq!(
@@ -786,25 +855,64 @@ models: {default: openai-codex/coder, orchestrator: openai-codex/coder, coder: o
         models.get("orchestrator"),
         Some(&Value::String("openai-codex/coder".into()))
     );
+    Ok(())
+}
 
-    let chatgpt = save("openai-codex/coder")?;
-    assert_eq!(status(&chatgpt), 200, "{chatgpt}");
-    let after_chatgpt = yaml::parse(&fs::read_to_string(&profile)?)
-        .map_err(|error| io::Error::other(error.to_string()))?;
-    let Value::Mapping(after_chatgpt) = after_chatgpt else {
-        return Err(io::Error::other("expected profile mapping"));
-    };
-    let Some(Value::Mapping(models)) = after_chatgpt.get("models") else {
-        return Err(io::Error::other("expected model mapping"));
-    };
-    assert_eq!(
-        models.get("default"),
-        Some(&Value::String("openai-codex/coder".into()))
-    );
-    assert_eq!(
-        models.get("orchestrator"),
-        Some(&Value::String("openai-codex/coder".into()))
-    );
+#[test]
+fn role_saves_preserve_previously_admitted_other_role() -> io::Result<()> {
+    let both = TempHome::new();
+    install_model_catalog(&both)?;
+    let both_config = both.path().join("config/storm");
+    fs::create_dir_all(&both_config)?;
+    let both_profile = both_config.join("storm.yml");
+    let both_original = r#"version: 1
+providers: both
+models: {default: openai/direct}
+board: {repo: fixture/repo}
+"#;
+    fs::write(&both_profile, both_original)?;
+    let both_session = Session::open(&both)?;
+    let both_api = format!("{}api/main-model", both_session.page);
+    let chatgpt_board = post(
+        both_session.port,
+        &both_api,
+        &both_session.auth,
+        &both_session.origin,
+        &format!(
+            "csrf={}&role=orchestrator&selector=openai-codex/coder",
+            both_session.csrf
+        ),
+    )?;
+    assert_eq!(status(&chatgpt_board), 400, "{chatgpt_board}");
+    assert!(chatgpt_board.contains("Chats model provider"));
+    assert_eq!(fs::read_to_string(&both_profile)?, both_original);
+
+    let openai = TempHome::new();
+    install_model_catalog(&openai)?;
+    let openai_config = openai.path().join("config/storm");
+    fs::create_dir_all(&openai_config)?;
+    let openai_profile = openai_config.join("storm.yml");
+    let openai_original = r#"version: 1
+providers: openai
+models: {default: openai-codex/coder, orchestrator: openai-codex/coder}
+board: {repo: fixture/repo}
+"#;
+    fs::write(&openai_profile, openai_original)?;
+    let openai_session = Session::open(&openai)?;
+    let openai_api = format!("{}api/main-model", openai_session.page);
+    let chat = post(
+        openai_session.port,
+        &openai_api,
+        &openai_session.auth,
+        &openai_session.origin,
+        &format!(
+            "csrf={}&role=default&selector=openai/direct",
+            openai_session.csrf
+        ),
+    )?;
+    assert_eq!(status(&chat), 400, "{chat}");
+    assert!(chat.contains("Board model provider"));
+    assert_eq!(fs::read_to_string(&openai_profile)?, openai_original);
     Ok(())
 }
 

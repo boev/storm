@@ -1,6 +1,6 @@
 use crate::core::{
     launch_config::{self, Inputs},
-    yaml::{self, Mapping, Value},
+    yaml::{self, as_mapping, as_sequence, mapping, text, Mapping, Value},
 };
 use crate::ports::Files;
 use std::{
@@ -235,7 +235,7 @@ fn read_catalog(omp: &Path, root: &Path, profile: &Value, inputs: &mut Inputs) -
     let document = parse_value(&output.stdout, "OMP returned an invalid model catalog")?;
     let rows = as_mapping(&document)
         .and_then(|document| document.get("models"))
-        .and_then(sequence)
+        .and_then(as_sequence)
         .ok_or_else(|| invalid("OMP returned an invalid model catalog"))?;
     for row in rows {
         let Some(row) = as_mapping(row) else { continue };
@@ -274,7 +274,7 @@ pub(super) fn skill_directories(
         .into_owned()];
     if profile
         .get("packs")
-        .and_then(sequence)
+        .and_then(as_sequence)
         .is_some_and(|packs| packs.iter().any(|pack| text(Some(pack)) == Some("board")))
     {
         let folder = if package
@@ -330,7 +330,7 @@ pub(super) fn active_pack_skills(
     data_home: &Path,
 ) -> io::Result<Vec<(String, PathBuf)>> {
     let mut skills = Vec::new();
-    if let Some(packs) = profile.get("packs").and_then(sequence) {
+    if let Some(packs) = profile.get("packs").and_then(as_sequence) {
         let packs_root = data_home.join("packs");
         for pack in packs {
             let name = text(Some(pack)).ok_or_else(|| invalid("profile pack name is invalid"))?;
@@ -371,34 +371,6 @@ fn read_value(path: &Path, message: &'static str) -> io::Result<Value> {
 
 fn parse_value(bytes: &[u8], message: &'static str) -> io::Result<Value> {
     yaml::parse_bytes(bytes).map_err(|_| invalid(message))
-}
-
-fn as_mapping(value: &Value) -> Option<&Mapping> {
-    if let Value::Mapping(map) = value {
-        Some(map)
-    } else {
-        None
-    }
-}
-
-fn mapping<'a>(parent: &'a Mapping, key: &str) -> Option<&'a Mapping> {
-    parent.get(key).and_then(as_mapping)
-}
-
-fn sequence(value: &Value) -> Option<&[Value]> {
-    if let Value::Sequence(items) = value {
-        Some(items)
-    } else {
-        None
-    }
-}
-
-fn text(value: Option<&Value>) -> Option<&str> {
-    if let Some(Value::String(text)) = value {
-        Some(text)
-    } else {
-        None
-    }
 }
 
 fn invalid(message: &'static str) -> io::Error {

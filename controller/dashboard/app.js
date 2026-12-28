@@ -7,14 +7,11 @@ const nav = document.querySelector('#primary-nav');
 const search = document.querySelector('#page-search');
 const clearSearch = document.querySelector('#clear-search');
 const navEmpty = document.querySelector('#nav-empty');
-const nativeDashboard = document.body.hasAttribute('data-native-dashboard');
-if (nativeDashboard) {
-  try {
-    localStorage.setItem('storm-dashboard-path', `${base}/`);
-    history.replaceState(null, '', `/${location.hash}`);
-  } catch {
-    // Without browser storage, retain the scoped path so reload still works.
-  }
+try {
+  localStorage.setItem('storm-dashboard-path', `${base}/`);
+  history.replaceState(null, '', `/${location.hash}`);
+} catch {
+  // Without browser storage, the scoped path remains available for reloads.
 }
 const menuToggle = document.querySelector('#menu-toggle');
 const menuBackdrop = document.querySelector('#menu-backdrop');
@@ -178,45 +175,6 @@ function copyable(value, ariaLabel = 'Copy value') {
   box.append(valueNode(value), copyButton(value, ariaLabel));
   return box;
 }
-function payloadValue(value) {
-  if (value === undefined) return el('span', 'Unavailable');
-  if (value === null) return el('code', 'null');
-  if (typeof value === 'boolean') return el('code', String(value));
-  if (typeof value === 'number') return el('code', String(value));
-  if (typeof value === 'string') {
-    const block = el('div', undefined, 'payload-field');
-    block.append(el('span', 'String', 'payload-type'), el('pre', value, 'payload-text'));
-    return block;
-  }
-  if (Array.isArray(value)) {
-    const wrapper = el('div', undefined, 'payload-field');
-    const pairs = value.length > 0 && value.every(pair => Array.isArray(pair) && pair.length === 2 && typeof pair[0] === 'string');
-    wrapper.append(el('span', `${pairs ? 'Pairs' : 'Array'} (${value.length})`, 'payload-type'));
-    if (pairs) {
-      const list = el('dl');
-      for (const [key, nested] of value) {
-        list.append(el('dt', displayValue(key)));
-        const detail = el('dd'); detail.append(payloadValue(nested)); list.append(detail);
-      }
-      wrapper.append(list);
-    } else {
-      const list = el('ol');
-      for (const nested of value) { const item = el('li'); item.append(payloadValue(nested)); list.append(item); }
-      wrapper.append(list);
-    }
-    return wrapper;
-  }
-  const wrapper = el('div', undefined, 'payload-field');
-  const entries = Object.entries(value);
-  wrapper.append(el('span', `Object (${entries.length} fields)`, 'payload-type'));
-  const list = el('dl');
-  for (const [key, nested] of entries) {
-    list.append(el('dt', key));
-    const detail = el('dd'); detail.append(payloadValue(nested)); list.append(detail);
-  }
-  wrapper.append(list);
-  return wrapper;
-}
 function table(headers, rows, cls = '') {
   const wrap = el('div', undefined, `table-wrap ${cls}`.trim());
   const grid = el('table');
@@ -262,9 +220,6 @@ function dateText(value) {
   const date = new Date(typeof value === 'number' ? value * 1000 : value);
   return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString();
 }
-const money = value => typeof value === 'number' && Number.isFinite(value)
-  ? new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD', maximumFractionDigits: 2}).format(value)
-  : 'No recorded data';
 function section(title, description) {
   const page = el('section', undefined, 'page');
   const head = el('div', undefined, 'page-head');
@@ -273,213 +228,6 @@ function section(title, description) {
   page.append(head);
   return page;
 }
-function sourceBadge(row) {
-  const raw = row.locked ? 'policy' : String(row.source || 'default');
-  const source = /omp/i.test(raw) ? 'OMP' : raw.toLowerCase();
-  const badge = el('span', source, 'source-chip');
-  badge.title = row.file || 'Default';
-  badge.setAttribute('aria-label', `${source} source; file path shown on hover`);
-  return badge;
-}
-function statusBadge(label, value, style = 'status-neutral') {
-  return el('span', `${label}: ${value}`, `status-badge ${style}`);
-}
-function metric(label, value) {
-  const card = el('div', undefined, 'metric-card');
-  card.append(el('strong', value), el('span', label));
-  return card;
-}
-function sessionRows(state) {
-  return (state.sessions || []).flatMap(group => (group.sessions || []).map(row => ({...row, workspace: group.workspace})))
-    .sort((left, right) => Number(right.modified || 0) - Number(left.modified || 0));
-}
-function homePage(state) {
-  const page = section('Home', 'Health, spend and the latest workspace activity.');
-  const health = state.overview.health || {};
-  const healthStatus = health.status || 'not run';
-  const healthStyle = healthStatus === 'pass' ? 'status-pass' : healthStatus === 'fail' ? 'status-fail' : 'status-neutral';
-  const statuses = el('div', undefined, 'status-row');
-  statuses.append(statusBadge('Doctor', healthStatus, healthStyle),
-    statusBadge('Mode', displayValue(state.overview.mode)),
-    statusBadge('Workspace', displayValue(state.overview.workspace)));
-  if (health.sign_in_required) statuses.append(statusBadge('Sign-in', 'required', 'status-fail'));
-  if (health.at) statuses.append(el('span', `Doctor check ${dateText(health.at)}`, 'muted'));
-  page.append(statuses);
-  const signIn = state.models?.sign_in || {};
-  const signInWarnings = (signIn.providers || []).filter(entry => entry.status === 'not signed in');
-  for (const entry of signInWarnings) {
-    const roles = (entry.roles || []).map(role => role.replace(/[_-]/g, ' ')).join(', ');
-    page.append(el('p', `⚠ ${entry.label || entry.provider} not signed in${roles ? ` (${roles})` : ''} · Sign in from strm ai → Advanced → Setup`, 'status-fail'));
-  }
-  const totals = state.usage.totals || {};
-  const pending = (state.approvals || []).filter(row => row.status === 'pending').length;
-  const metrics = el('div', undefined, 'metric-grid');
-  metrics.append(metric('Last 7 days', money(totals.week)), metric('Last 30 days', money(totals.month)), metric('Needs you · pending approvals', String(pending)));
-  page.append(metrics);
-  const facts = el('div', undefined, 'fact-card');
-  facts.append(el('span', 'Launch facts'));
-  for (const [label, value] of [
-    ['Version', state.overview.version], ['Contract hash', state.overview.contract_hash],
-    ['Agents', state.overview.agent_count], ['Skills', state.overview.skill_count],
-    ['Providers', state.overview.providers]
-  ]) {
-    const item = el('span', undefined, 'fact-list');
-    item.append(el('span', label), el('strong', displayValue(value)));
-    facts.append(item);
-  }
-  page.append(facts, el('h2', 'Model roles'));
-  const roleGrid = el('div', undefined, 'role-grid');
-  const roleValues = state.models.roles || {};
-  for (const [key, label] of [['default', 'Main'], ['coder', 'Coder'], ['reviewer', 'Reviewer'], ['researcher', 'Researcher']]) {
-    const model = key === 'default' ? (roleValues.default ?? roleValues.main) : roleValues[key];
-    const card = el('div', undefined, 'role-card');
-    card.append(el('span', label), el('strong', displayValue(model)));
-    roleGrid.append(card);
-  }
-  page.append(roleGrid, el('h2', 'Recent sessions'));
-  const recent = sessionRows(state).slice(0, 5);
-  page.append(table(['Session', 'Workspace', 'Last activity'], recent.map(row => {
-    const title = el('div');
-    title.append(el('strong', row.title || '(untitled)'), copyable(row.id, 'Copy session ID'));
-    return [title, row.workspace, dateText(row.modified)];
-  }), 'compact'));
-  if (!recent.length) page.append(el('p', 'No recent sessions.'));
-  return page;
-}
-function architectureNode(title, detail) {
-  const node = el('div', undefined, 'arch-node');
-  node.append(el('strong', title), el('span', detail));
-  return node;
-}
-function architectureCluster(title, nodes) {
-  const cluster = el('section', undefined, 'arch-cluster');
-  cluster.append(el('h3', title));
-  const list = el('ul', undefined, 'arch-node-list');
-  for (const [label, detail] of nodes) {
-    const item = el('li');
-    item.append(el('strong', label), el('span', detail));
-    list.append(item);
-  }
-  cluster.append(list);
-  return cluster;
-}
-function architectureLink(label, direction = '→') {
-  const link = el('div', undefined, 'arch-connector');
-  link.append(el('span', label), el('span', direction, 'arch-arrow'));
-  return link;
-}
-function architectureFigure(title, description, diagram) {
-  const figure = el('figure', undefined, 'architecture-figure');
-  const caption = el('figcaption');
-  caption.append(el('h2', title), el('p', description, 'muted'));
-  figure.append(caption, diagram);
-  return figure;
-}
-function architecturePage() {
-  const page = section('Architecture', 'How Storm, its configuration, updates and board work fit together.');
-  const system = el('div', undefined, 'arch-system');
-  const systemFlow = el('div', undefined, 'arch-system-flow');
-  systemFlow.append(
-    architectureCluster('Project roles', [
-      ['Owner', 'Priorities · decisions'], ['Builder', 'Changes · checks'], ['Reviewer', 'Acceptance · feedback']
-    ]),
-    architectureLink('Cards · assignments · reviews'),
-    architectureCluster('GitHub', [
-      ['Team board', 'Issues · labels · reports'], ['Repositories', 'Source · branches · workflows']
-    ]),
-    architectureLink('Assignments · changes · reports', '↔'),
-    architectureCluster('Local workspace', [
-      ['Storm', 'CLI · dashboard · board worker'], ['OMP', 'Agent sessions · tools']
-    ])
-  );
-  const providerFlow = el('div', undefined, 'arch-provider-flow');
-  providerFlow.append(architectureLink('Model requests'), architectureCluster('Model providers', [
-    ['Configured providers', 'Models · access · usage']
-  ]));
-  system.append(systemFlow, providerFlow);
-  page.append(architectureFigure('System overview', 'Board workflow · local execution · model access', system));
-
-  const layers = el('div', undefined, 'arch-layer-grid');
-  for (const [name, contains, lives, audience] of [
-    ['Core', 'CLI · setup · updates · dashboard · themes', 'Storm installation', 'All users'],
-    ['Skills and packs', 'Built-in skills · optional extensions', 'Catalog · local installation', 'Users of each skill or pack'],
-    ['Settings', 'Models · roles · board configuration', '~/.config/storm · project repository', 'User or project team']
-  ]) {
-    const card = el('section', undefined, 'arch-layer');
-    card.append(el('h3', name), el('p', contains), el('p', `Lives in · ${lives}`), el('p', `Who gets it · ${audience}`));
-    layers.append(card);
-  }
-  page.append(architectureFigure('Layers', 'Components · locations · scope', layers));
-
-  const reconcile = el('div', undefined, 'arch-reconcile-flow');
-  reconcile.append(
-    architectureCluster('Sources of truth', [
-      ['storm.yml', '~/.config/storm/storm.yml · settings, roles, providers, update and board'],
-      ['Theme files', 'controller/themes/*.json · palette, gradient and symbols'],
-      ['Team config', 'Board repo .strm/team.yml']
-    ]),
-    architectureLink('Read and compare'),
-    architectureCluster('Reconcile', [
-      ['At every start and after update', 'Compute each owned target; regenerate only when it differs']
-    ]),
-    architectureLink('Regenerate changed targets'),
-    architectureCluster('Storm-owned derived targets', [
-      ['OMP launch overlay', 'Launch-time configuration'], ['Storm theme', 'Terminal palette and symbols'],
-      ['Dashboard CSS', 'Generated theme tokens'], ['Shell and desktop', 'PATH entry · desktop launcher']
-    ])
-  );
-  const userOwned = el('aside', undefined, 'arch-compare');
-  userOwned.append(el('strong', 'Compared only · never written'), el('span', '~/.omp/agent/config.yml is user-owned; differences are reported by strm doctor.'));
-  const reconcileDiagram = el('div', undefined, 'arch-diagram-stack');
-  reconcileDiagram.append(reconcile, userOwned,
-    el('p', 'A reconciliation reports only what changed, for example: “Synced: Storm theme, overlay”.', 'arch-note'));
-  page.append(architectureFigure('Source of truth and reconciliation', 'Storm computes derived consumers from owned sources and never copies generated values back.', reconcileDiagram));
-
-  const updateDiagram = el('div', undefined, 'arch-update-diagram');
-  updateDiagram.append(
-    architectureCluster('Update source', [
-      ['update.source', 'GitHub releases · GitHub branch · local checkout']
-    ]),
-    architectureLink('Check version'),
-    architectureNode('Newer version?', 'No → start chat'),
-    architectureLink('Yes'),
-    (() => {
-      const decision = el('div', undefined, 'arch-update-branches');
-      const update = el('section', undefined, 'arch-update-branch');
-      update.append(el('h3', 'Ask to update'), el('p', 'Show source and old → new version.'));
-      const steps = el('ol');
-      for (const step of ['Fetch', 'Verify', 'Install and activate', 'Reconcile', 'Start chat']) {
-        steps.append(el('li', step));
-      }
-      update.append(steps);
-      const decline = el('section', undefined, 'arch-update-branch');
-      decline.append(el('h3', 'Choose No'), el('p', 'Skip the update and start chat.'));
-      decision.append(update, decline);
-      return decision;
-    })()
-  );
-  updateDiagram.append(el('p', 'Update on start · auto / ask / off. Automatic card runs check before claiming a card; idle checks do not update.', 'arch-note'));
-  page.append(architectureFigure('Update', 'Storm verifies a candidate and shows its notes before asking whether to activate it.', updateDiagram));
-
-  const boardFlow = el('ol', undefined, 'arch-sequence arch-board-sequence');
-  for (const [title, detail] of [
-    ['Create a card', 'Goal and done-when; assign it and label agent:ready.'],
-    ['Storm picks it up', 'Assigned to the local GitHub user; ready label set by a team member in .strm/team.yml.'],
-    ['Mark running', 'Storm adds agent:running before starting work.'],
-    ['Work and verify', 'Storm implements the card and runs relevant checks; larger work gets review.'],
-    ['Report completion', 'Storm posts the standard report and sets agent:review for human review.'],
-    ['Human review', 'Review or merge; reply and set agent:ready again if more work is needed.']
-  ]) {
-    const item = el('li', undefined, 'arch-sequence-item');
-    item.append(architectureNode(title, detail));
-    boardFlow.append(item);
-  }
-  const boardDiagram = el('div', undefined, 'arch-diagram-stack');
-  boardDiagram.append(boardFlow, el('p', 'Pickup requires all three conditions: agent:ready, assignment to the local user, and a ready label set by a team member.', 'arch-note'));
-  page.append(architectureFigure('Board flow', 'Storm checks for eligible cards every five minutes when enabled.', boardDiagram));
-  return page;
-}
-
 const nativeTopics = [
   ['parts', 'Parts', 'Storm keeps its product, configuration and OMP separate.', [
     ['strm', 'Native Storm CLI', 'Configuration, setup and dashboard behavior'],
@@ -772,42 +520,8 @@ const settingLabel = key => ({
 })[key] || key;
 const settingSearch = key => `${key} ${settingLabel(key)}`.toLowerCase();
 
-function settingsEditor(row) {
-  const details = el('details');
-  details.append(el('summary', 'Edit value'));
-  const controls = el('div', undefined, 'edit');
-  const structured = row.value !== null && typeof row.value === 'object';
-  const claudeSkills = row.key === claudeSkillsKey;
-  const control = claudeSkills
-    ? picker(settingLabel(row.key), [['false', 'Off'], ['true', 'On']], String(row.value))
-    : el(structured ? 'textarea' : 'input');
-  if (!claudeSkills) control.setAttribute('aria-label', `New value for ${row.key}`);
-  if (structured) control.placeholder = 'Enter a replacement list or map in YAML';
-  control.value = yamlValue(row.value);
-  const scope = claudeSkills ? null : picker(`Save scope for ${row.key}`, [['user', 'User'], ['workspace', 'Workspace']], 'user');
-  controls.append(control);
-  if (scope) controls.append(scope);
-  controls.append(button('Save', async () => {
-    const entered = control.value.trim();
-    if (structured && !entered) throw new Error('Enter a list or map in YAML.');
-    const value = structured && !entered.startsWith('{') && !entered.startsWith('[')
-      ? '\n' + control.value.split('\n').map(line => '  ' + line).join('\n')
-      : control.value;
-    await request('/api/config', {key: row.key, value, scope: scope?.value ?? 'user'});
-    await refresh();
-  }));
-  details.append(controls);
-  return details;
-}
-let showAllSettings = true;
 let currentState = null;
-let boardValue = null;
-let boardPromise = null;
-let currentPage = 'home';
-let pendingSectionAnchor = null;
-const settingNodes = [];
-const settingGroups = [];
-let settingsEmptyNote = null;
+let currentPage = 'overview';
 function settingGroup(key) {
   const normalized = String(key || '').toLowerCase();
   if (normalized === 'providers') return 'Providers';
@@ -827,685 +541,15 @@ function settingGroup(key) {
   if (normalized === 'version') return 'System';
   return 'Other settings';
 }
-function syncState(value) {
-  if (value === true) return {label: '✓ In sync', style: 'status-pass'};
-  if (value === false) return {label: '↻ Out of sync', style: 'status-fail'};
-  return {label: 'Not reported', style: 'status-neutral'};
-}
-function checkedAge(checkedAt) {
-  if (typeof checkedAt !== 'number' || !Number.isFinite(checkedAt)) return 'age unknown';
-  return `checked ${Math.floor(Math.max(0, Date.now() / 1000 - checkedAt) / 60)} min ago`;
-}
 function quotaLabels(percent) {
   if (!Number.isFinite(percent) || percent < 0) return null;
   const used = Math.round(percent);
   return {used: `${used}% used`, left: `${Math.max(0, 100 - used)}% left`};
 }
-function limitRows(state) {
-  const usage = state.subscription_limits || {};
-  const providers = Array.isArray(usage.providers) ? usage.providers : [];
-  const age = checkedAge(usage.checked_at);
-  const rows = [];
-  for (const provider of providers) {
-    const limits = Array.isArray(provider.limits) ? provider.limits : [];
-    if (!limits.length) {
-      rows.push([provider.provider || 'Unknown provider', 'Unknown', 'Unknown', 'Unknown', `${provider.reason || usage.error || 'Limits unknown'} · ${age}`]);
-      continue;
-    }
-    for (const limit of limits) {
-      const fraction = limit.used_fraction;
-      const quota = Number.isFinite(fraction) && quotaLabels(fraction * 100);
-      const used = quota ? `${quota.used} · ${quota.left}` : 'Unknown';
-      const reasons = [];
-      if (!quota) reasons.push('Usage fraction not reported');
-      const reset = limit.reset_at == null || limit.reset_at === '' ? 'Unknown' : dateText(limit.reset_at);
-      if (reset === 'Unknown' || reset === '—') reasons.push(reset === '—' ? 'Reset time unavailable from OMP' : 'Reset time not reported');
-      const windowLabel = ({'5h': '5-hour', '7d': 'Weekly (7 days)'})[limit.window] || limit.window || 'Unknown window';
-      rows.push([provider.provider || 'Unknown provider', windowLabel, used, reset === '—' ? 'Unknown' : reset,
-        `${reasons.length ? reasons.join('; ') + ' · ' : ''}${age}`]);
-    }
-  }
-  if (!rows.length) rows.push(['Unknown', 'Unknown', 'Unknown', 'Unknown', `${usage.error || 'OMP did not report subscription limits'} · ${age}`]);
-  return rows;
-}
-function renderConfig(state, page) {
-  const configuration = state.configuration || {};
-  const sync = syncState(configuration.sync);
-  const overview = state.overview || {};
-  const board = overview.board || {};
-  const facts = el('div', undefined, 'status-row');
-  facts.append(statusBadge('Version', displayValue(overview.version)),
-    statusBadge('Update channel', displayValue(overview.update_channel)),
-    statusBadge('Workspace', displayValue(overview.workspace)),
-    statusBadge('Reconciliation', overview.reconciliation || sync.label, 'status-neutral'));
-  page.append(el('h2', 'At a glance'), facts,
-    el('p', 'Reconciliation is reported as unavailable during this read-only snapshot; refresh does not run reconciliation or an agent.', 'muted'));
-  const updateStatus = configuration.update_status || {};
-  page.append(el('h3', 'Installed build vs main'), el('div', undefined, 'status-row'));
-  const updateFacts = page.lastChild;
-  updateFacts.append(statusBadge('Installed', displayValue(updateStatus.installed)),
-    statusBadge('origin/main', displayValue(updateStatus.main)),
-    statusBadge('Status', displayValue(updateStatus.status), 'status-neutral'));
-  const boardFacts = el('div', undefined, 'fact-card');
-  for (const [label, value] of [
-    ['Board', board.repo ? `${board.repo}${board.project ? ` · project ${board.project}` : ''}` : 'Not configured'],
-    ['Pickup', board.repo ? (board.pickup ? 'On' : 'Off') : 'Not configured'],
-    ['Automatic sessions', String(board.auto_sessions ?? 'Unknown')],
-    ['Paused', board.paused ? 'Yes' : 'No']
-  ]) {
-    const item = el('span', undefined, 'fact-list');
-    item.append(el('span', label), el('strong', value)); boardFacts.append(item);
-  }
-  page.append(boardFacts, el('h3', 'Scheduled runs'));
-  const jobRows = Array.isArray(state.jobs) ? state.jobs : [];
-  page.append(table(['Job', 'Schedule', 'Last run · result', 'Next run'], jobRows.map(job => {
-    const last = job.last;
-    const result = last ? `${last.status}${last.exit_code == null ? '' : ` · exit ${last.exit_code}`}${last.ended ? ` · ${dateText(last.ended)}` : ''}`
-      : job.service?.ActiveState === 'active' ? 'Running' : 'Never run';
-    return [job.name, job.schedule, result, job.timer?.NextElapseUSecRealtime || '—'];
-  })));
-  if (!jobRows.length) page.append(el('p', 'No scheduled Storm jobs are configured.', 'muted'));
-  page.append(el('h3', 'Live board sessions'));
-  const sessions = Array.isArray(state.board_sessions) ? state.board_sessions : [];
-  page.append(table(['Tag', 'Mode', 'Status', 'Activity'], sessions.map(session => {
-    const status = session.state === 'working'
-      ? `Working on #${session.card || '—'}` : session.state === 'rotate' ? `Rotating #${session.card || '—'}` : 'Idle';
-    const activity = session.state === 'idle' && typeof session.idle_seconds === 'number'
-      ? `Idle since ${dateText(Date.now() / 1000 - session.idle_seconds)}`
-      : session.state === 'working' ? `Started ${dateText(Date.now() / 1000 - session.age_seconds)}` : '—';
-    return [session.tag, session.kind, status, activity];
-  })));
-  if (!sessions.length) page.append(el('p', 'No live board sessions.', 'muted'));
-
-  const models = state.models || {};
-  const signInByProvider = new Map((models.sign_in?.providers || []).map(entry => [entry.provider, entry]));
-  const providerName = provider => ({anthropic: 'Claude', 'openai-codex': 'ChatGPT', openai: 'OpenAI', google: 'Gemini', openrouter: 'OpenRouter'})[provider] || provider;
-  const roleRows = Object.entries(models.roles || {}).map(([role, model]) => {
-    const providers = models.providers?.[role] || [];
-    const signInStatus = providers.map(provider => {
-      const entry = signInByProvider.get(provider);
-      const status = entry?.status || 'unknown';
-      return `${status === 'not signed in' ? '⚠ ' : ''}${providerName(provider)} ${status}`;
-    }).join(', ') || '—';
-    return [role, model, providers.join(', ') || 'Unknown provider', signInStatus];
-  });
-  if (models.quota_fallback) {
-    const fallbackStatus = models.fallback_active === null
-      ? `Unknown · ${models.fallback_reason || 'Codex weekly usage unavailable'}`
-      : models.fallback_active ? 'Active' : 'Not active';
-    roleRows.push(['Quota fallback', models.quota_fallback,
-      `${(models.fallback_providers || []).join(', ') || 'Unknown provider'} · ${fallbackStatus}`, '—']);
-  }
-  const modelSection = el('section'); modelSection.id = 'config-models';
-  modelSection.append(el('h2', 'Models'));
-  for (const note of models.notes || []) page.append(el('p', note));
-  if (models.sign_in?.error) modelSection.append(el('p', 'Provider sign-in status unavailable from Storm OMP.', 'muted'));
-  modelSection.append(table(['Role', 'Model', 'Provider', 'Sign-in'], roleRows));
-  page.append(modelSection);
-
-  const limits = el('section'); limits.id = 'config-usage';
-  limits.append(el('h2', 'Limits and usage'), el('p', 'Subscription limits reported by OMP. Refreshes are cached for five minutes.', 'muted'));
-  limits.append(table(['Provider', 'Window', 'Used', 'Resets', 'Status'], limitRows(state)));
-  page.append(limits);
-
-  const allSettings = el('section'); allSettings.id = 'config-settings';
-  allSettings.append(el('h2', 'All settings'));
-  const rows = Array.isArray(configuration.settings) ? configuration.settings : [];
-  const toolbar = el('div', undefined, 'actions');
-  const showAll = button(showAllSettings ? 'Show changed only' : 'Show all settings', () => {
-    showAllSettings = !showAllSettings;
-    renderPage();
-  });
-  showAll.setAttribute('aria-pressed', String(showAllSettings));
-  toolbar.append(showAll); allSettings.append(toolbar);
-  settingNodes.length = 0;
-  settingGroups.length = 0;
-  const groupMap = new Map();
-  for (const row of rows) {
-    const groupName = settingGroup(row.key);
-    let group = groupMap.get(groupName);
-    if (!group) {
-      const groupNode = el('section', undefined, 'setting-group');
-      groupNode.append(el('h3', groupName));
-      const wrap = table(['Setting', 'Value', 'Default', 'Source file', 'Changed', 'Derived into', 'In sync'], []);
-      wrap.children[0].className = 'setting-table';
-      group = {node: groupNode, body: wrap.children[0].children[1], items: []};
-      groupMap.set(groupName, group);
-      settingGroups.push(group);
-      allSettings.append(groupNode);
-      groupNode.append(wrap);
-    }
-    const value = copyable(row.value);
-    const defaultValue = copyable(row.default);
-    const rowNode = el('tr');
-    rowNode.className = 'setting-row';
-    const key = String(row.key || '');
-    rowNode.setAttribute('data-setting-key', key);
-    const keyCell = el('td'); keyCell.append(el('span', settingLabel(key)));
-    const valueCell = el('td'); valueCell.append(value);
-    const defaultCell = el('td'); defaultCell.append(defaultValue);
-    const sourceCell = el('td');
-    const source = el('div', undefined, 'setting-source-file');
-    source.append(sourceBadge(row));
-    source.append(el('small', row.file || (row.source === 'default' ? 'Built-in defaults' : row.source || 'Not reported')));
-    sourceCell.append(source);
-    const changedCell = el('td', row.changed ? 'Yes' : 'No');
-    const derivedCell = el('td', typeof row.derived === 'string' && row.derived ? row.derived : '—');
-    const syncCell = el('td');
-    const rowSync = syncState(row.in_sync);
-    syncCell.append(el('span', rowSync.label, `status-badge ${rowSync.style}`));
-    rowNode.append(keyCell, valueCell, defaultCell, sourceCell, changedCell, derivedCell, syncCell);
-    group.body.append(rowNode);
-    const item = {node: rowNode, key: settingSearch(key), group: groupName, changed: row.changed === true};
-    settingNodes.push(item); group.items.push(item);
-  }
-  settingsEmptyNote = el('p'); allSettings.append(settingsEmptyNote);
-  if (Object.keys(configuration.errors || {}).length) {
-    allSettings.append(el('h3', 'Configuration notices'), valueNode(configuration.errors));
-  }
-  page.append(allSettings);
-  filterSettings();
-}
-function commandGroup(command) {
-  const name = command.replace(/^strm\s+/, '');
-  const root = name.split(/\s+/)[0];
-  if (['ai', 'setup', 'doctor', 'update', 'uninstall', 'dash'].includes(root)) return 'Daily';
-  return ({config: 'Config', brain: 'Brain', access: 'Access', jobs: 'Jobs', skills: 'Skills', mcp: 'MCP'})[root] || 'Other';
-}
-function commandsPage(state) {
-  const page = section('Commands', 'Public commands grouped like `strm --help`.');
-  const groups = new Map();
-  for (const row of state.capabilities.commands || []) {
-    const group = commandGroup(row.name);
-    if (!groups.has(group)) groups.set(group, []);
-    groups.get(group).push(row);
-  }
-  for (const label of ['Daily', 'Config', 'Brain', 'Access', 'Jobs', 'Skills', 'MCP', 'Other']) {
-    if (!groups.has(label)) continue;
-    const details = el('details', undefined, 'command-group');
-    details.append(el('summary', `${label} (${groups.get(label).length})`));
-    details.append(table(['Command', 'Description'], groups.get(label).map(row => [
-      copyable(row.name, 'Copy command'), row.description
-    ])));
-    page.append(details);
-  }
-  return page;
-}
-function modelsPage(state) {
-  const page = section('Models', 'Effective model roles and the configured quota fallback.');
-  for (const note of state.models.notes || []) page.append(el('p', note));
-  page.append(table(['Role', 'Model'], Object.entries(state.models.roles || {}).map(([role, model]) => [role, copyable(model)])));
-  if (state.models.quota_fallback) page.append(el('p', 'Quota fallback'), copyable(state.models.quota_fallback));
-  return page;
-}
-function skillPanel(state) {
-  const page = section('Skills and MCP', 'Browse installed skills and registered MCP server definitions.');
-  page.append(el('h2', 'Skills'));
-  page.append(el('p', 'Storm and saved skills are listed here. Credentials are not displayed.'));
-  const filter = el('input'); filter.type = 'search'; filter.placeholder = 'Filter skills'; filter.setAttribute('aria-label', 'Filter skills');
-  const results = el('div');
-  const listSkills = () => {
-    const query = filter.value.toLowerCase();
-    const rows = (state.skills.catalog || []).filter(row =>
-      `${row.name} ${row.description} ${row.category}`.toLowerCase().includes(query)).map(row => {
-      const detail = el('div');
-      detail.append(button(row.name, async () => {
-        const skill = await request(`/api/skills/${encodeURIComponent(row.name)}`);
-        const article = el('div', undefined, 'markdown');
-        renderMarkdown(article, skill.skill);
-        detail.replaceChildren(el('strong', row.name), article);
-      }));
-      return [detail, row.source === 'yours' ? 'Yours' : 'Storm', row.description,
-        row.category, row.license, copyable(row.path)];
-    });
-    results.replaceChildren(table(['Skill', 'Source', 'Description', 'Category', 'License', 'File'], rows));
-  };
-  filter.addEventListener('input', listSkills);
-  listSkills(); page.append(filter, results);
-  page.append(el('h2', 'MCP servers'));
-  page.append(table(['Server', 'Transport', 'Source', 'Definition'], (state.mcp || []).map(row => {
-    const definition = {};
-    for (const [key, value] of Object.entries(row)) {
-      if (!['name', 'transport', 'source'].includes(key)) definition[key] = value;
-    }
-    return [row.name, row.transport, copyable(row.source), valueNode(definition)];
-  })));
-  return page;
-}
-function agentsPage(state) {
-  const page = section('Agents', 'Specialist agents and their local tools.');
-  page.append(table(['Agent', 'Description', 'Model', 'Tools'], (state.agents || []).map(row => [
-    row.name, row.description, row.model, chips(row.tools || [])
-  ])));
-  page.append(el('h2', 'Agent tools'));
-  page.append(table(['Tool', 'Description'], (state.capabilities.tools || []).map(row => [row.name, row.description])));
-  return page;
-}
-function safeHref(raw) {
-  if (/^#[\w-]+$/.test(raw)) return raw;
-  try {
-    const url = new URL(raw, location.href);
-    return ['http:', 'https:', 'mailto:'].includes(url.protocol) ? url.href : null;
-  } catch { return null; }
-}
-function inlineMarkdown(parent, value) {
-  const pattern = /(`[^`]+`|\[([^\]]+)\]\(([^)]+)\))/g;
-  let start = 0;
-  for (const match of value.matchAll(pattern)) {
-    if (match.index > start) parent.append(document.createTextNode(value.slice(start, match.index)));
-    if (match[0][0] === '`') parent.append(el('code', match[0].slice(1, -1)));
-    else {
-      const href = safeHref(match[3].trim());
-      if (href) {
-        const link = el('a', match[2]); link.href = href;
-        if (/^https?:/.test(href)) { link.target = '_blank'; link.rel = 'noopener noreferrer'; }
-        parent.append(link);
-      } else parent.append(document.createTextNode(match[2]));
-    }
-    start = match.index + match[0].length;
-  }
-  if (start < value.length) parent.append(document.createTextNode(value.slice(start)));
-}
-function renderMarkdown(target, markdown) {
-  target.replaceChildren();
-  const lines = String(markdown || '').split(/\r?\n/);
-  let paragraph = [];
-  let list = null;
-  let listTag = null;
-  const flushParagraph = () => {
-    if (!paragraph.length) return;
-    const node = el('p'); inlineMarkdown(node, paragraph.join('\n')); target.append(node); paragraph = [];
-  };
-  const flushList = () => { if (list) target.append(list); list = null; listTag = null; };
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index];
-    if (/^\s*```/.test(line)) {
-      flushParagraph(); flushList();
-      const codeLines = [];
-      while (++index < lines.length && !/^\s*```/.test(lines[index])) codeLines.push(lines[index]);
-      const pre = el('pre'), code = el('code', codeLines.join('\n')); pre.append(code); target.append(pre);
-      continue;
-    }
-    if (!line.trim()) { flushParagraph(); flushList(); continue; }
-    const heading = /^(#{1,6})\s+(.+)$/.exec(line);
-    if (heading) {
-      flushParagraph(); flushList();
-      const node = el(`h${Math.min(Number(heading[1].length), 4)}`);
-      inlineMarkdown(node, heading[2]); target.append(node); continue;
-    }
-    const item = /^\s*(?:[-*+]\s+|\d+[.)]\s+)(.+)$/.exec(line);
-    if (item) {
-      flushParagraph();
-      const ordered = /^\s*\d/.test(line);
-      const tag = ordered ? 'ol' : 'ul';
-      if (!list || listTag !== tag) { flushList(); list = el(tag); listTag = tag; }
-      const li = el('li'); inlineMarkdown(li, item[1]); list.append(li); continue;
-    }
-    flushList(); paragraph.push(line);
-  }
-  flushParagraph(); flushList();
-}
-function rulesPage(state) {
-  const page = section('Rules', 'Workspace instructions and injected policies, rendered as Markdown.');
-  const instructions = state.instructions || {};
-  for (const [group, files] of Object.entries(instructions)) {
-    page.append(el('h2', group === 'workspace' ? 'Workspace files' : 'Injected policies'));
-    for (const [name, body] of Object.entries(files || {})) {
-      const details = el('details');
-      details.append(el('summary', name));
-      const markdown = el('div', undefined, 'markdown');
-      renderMarkdown(markdown, body);
-      details.append(markdown); page.append(details);
-    }
-  }
-  return page;
-}
-function filesPage() {
-  const page = section('Files and paths', 'Storm, OMP and workspace locations. Sizes show allocated disk space.');
-  const status = el('p', 'Measuring disk usage…');
-  status.setAttribute('role', 'status');
-  page.append(status);
-  request('/api/files').then(rows => {
-    status.replaceWith(table(['Path', 'Purpose', 'Owned by', 'Exists', 'Size'], rows.map(row => [
-      copyable(row.path), row.purpose, row.owner, row.exists ? '✓ Yes' : 'No',
-      row.size_kib == null ? (row.exists ? 'Unavailable' : '—') : `${row.size_kib.toLocaleString()} KiB`,
-    ])));
-  }).catch(failure => { status.textContent = `Could not load paths: ${failure.message}`; });
-  return page;
-}
-async function openBrain(panel) {
-  const state = await request('/api/brain');
-  panel.replaceChildren();
-  const checkbox = (labelText, checked) => {
-    const label = el('label', labelText + ' '), control = el('input');
-    control.type = 'checkbox'; control.checked = checked; label.append(control);
-    return {label, control};
-  };
-  const context = checkbox('Use Brain context in chats', state.trust.context);
-  const mirror = checkbox('Mirror future decisions to Git', state.trust.mirror_git);
-  const controls = el('div', undefined, 'actions');
-  controls.append(context.label, mirror.label, button('Save Brain settings', async () => {
-    if (mirror.control.checked && !state.trust.mirror_git &&
-        !globalThis.confirm('Append future shareable decisions to the workspace’s Git files? Disabling this later does not erase Git history.')) return;
-    await request('/api/brain/trust', {identity: state.identity.join(':'),
-      context: String(context.control.checked), mirror_git: String(mirror.control.checked)});
-    await openBrain(panel);
-  }));
-  panel.append(el('p', state.initialized ? `${state.count} workspace records. Claims are not approvals.`
-    : 'No Brain notes in this workspace.'), controls);
-  if (!state.initialized) return;
-  if (state.issues.length) {
-    const list = el('ul'); for (const issue of state.issues) list.append(el('li', issue));
-    panel.append(el('h3', 'Brain check'), list);
-  }
-  const markdown = el('div');
-  panel.append(button('View public Markdown', async () => {
-    const report = await request('/api/brain/markdown');
-    renderMarkdown(markdown, report.markdown);
-  }), markdown);
-  panel.append(table(['Record', 'Scope', 'Claim', 'Status', 'Storage', 'Manage'],
-    state.records.map(row => {
-      const actions = el('div', undefined, 'actions');
-      if (['active', 'open', 'parked'].includes(row.status)) {
-        const reason = el('input'); reason.placeholder = 'Reason to close'; reason.setAttribute('aria-label', `Reason to close ${row.id}`);
-        const status = picker(`Close status for ${row.id}`, [['closed', 'Closed'], ['done', 'Done']], 'closed');
-        const send = async (action, fields) => {
-          await request(`/api/brain/${action}`, {identity: state.identity.join(':'), id: row.id, ...fields});
-          await openBrain(panel);
-        };
-        actions.append(reason, status, button('Close record', async () => send('close', {reason: reason.value, status: status.value})));
-        const replacement = el('details'); replacement.append(el('summary', 'Replace claim'));
-        const fields = {type: picker('Claim type', ['rule', 'decision', 'fact', 'task', 'entity', 'lesson', 'evidence'], row.type)};
-        for (const key of ['scope', 'subject', 'text', 'source']) {
-          const label = el('label', `${key} `), input = el(key === 'text' ? 'textarea' : 'input');
-          input.value = row[key] || ''; label.append(input); replacement.append(label); fields[key] = input;
-        }
-        replacement.append(fields.type, button('Supersede record', async () =>
-          send('supersede', Object.fromEntries(Object.entries(fields).map(([key, control]) => [key, control.value])))));
-        actions.append(replacement);
-      }
-      return [row.id, row.scope, row.text, row.status, row.private ? 'Local' : 'Project', actions];
-    })));
-}
-function brainPage() {
-  const page = section('Brain', 'Workspace claims and trust settings. Brain records are not authority.');
-  const panel = el('div');
-  panel.append(button('Open Brain', async () => openBrain(panel)));
-  page.append(panel); return page;
-}
-function jobsPage(state) {
-  const page = section('Jobs', 'Configured scheduled jobs. Run-now queues a single service run.');
-  page.append(table(['Job', 'Schedule', 'Mode', 'Workspace', 'State', 'Action'], (state.jobs || []).map(row => {
-    const path = `/api/jobs/${encodeURIComponent(row.name)}`;
-    const actions = el('div', undefined, 'actions');
-    const enabled = ['enabled', 'enabled-runtime'].includes(row.timer?.UnitFileState);
-    actions.append(button('Run now', async () => { await request(`${path}/run`, {}); await refresh(); }),
-      button(enabled ? 'Pause timer' : 'Enable timer', async () => {
-        if (!enabled && !globalThis.confirm(`Enable scheduled execution of ${row.name} (${row.schedule})?`)) return;
-        await request(`${path}/schedule`, {paused: String(enabled)}); await refresh();
-      }));
-    return [copyable(row.name), row.schedule, row.mode, copyable(row.workspace),
-      row.last?.status || row.service?.ActiveState || 'Not run', actions];
-  })));
-  return page;
-}
-function loadBoard() {
-  if (boardPromise) return;
-  boardPromise = request('/api/board').then(value => {
-    boardValue = value;
-  }).catch(failure => {
-    boardValue = {error: failure.message};
-  }).finally(() => {
-    boardPromise = null;
-    if (currentPage === 'board') renderPage();
-  });
-}
-function externalLink(label, raw) {
-  const href = safeHref(raw || '');
-  if (!href || !/^https?:$/.test(new URL(href).protocol)) return null;
-  const link = el('a', label);
-  link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer';
-  return link;
-}
-function boardPage() {
-  const page = section('Board', 'Private GitHub project work, grouped by its current status.');
-  if (!boardValue) {
-    page.append(el('p', 'Loading the project board…', 'muted'));
-    loadBoard();
-    return page;
-  }
-  if (boardValue.error) {
-    page.append(el('p', `Could not load the board: ${boardValue.error}`, 'status-fail'),
-      button('Retry', () => { boardValue = null; loadBoard(); }));
-    return page;
-  }
-  if (!boardValue.configured) {
-    page.append(el('p', 'No private GitHub project board is configured.', 'muted'));
-    return page;
-  }
-  const projectLink = externalLink(`Open ${boardValue.title || boardValue.repo} project`, boardValue.url);
-  if (projectLink) page.append(projectLink);
-  const groups = new Map((boardValue.statuses || []).map(status => [status, []]));
-  for (const item of boardValue.items || []) {
-    const status = groups.has(item.status) ? item.status : 'Other';
-    if (!groups.has(status)) groups.set(status, []);
-    groups.get(status).push(item);
-  }
-  for (const [status, items] of groups) {
-    const group = el('section', undefined, 'board-status');
-    group.append(el('h2', status));
-    if (!items.length) group.append(el('p', 'No items.', 'muted'));
-    const cards = el('div', undefined, 'role-grid');
-    for (const item of items) {
-      const card = el('article', undefined, 'role-card');
-      const label = item.number ? `${item.kind} #${item.number}: ${item.title}` : `${item.kind}: ${item.title}`;
-      const titleLink = externalLink(label, item.url);
-      if (titleLink) { const heading = el('h3'); heading.append(titleLink); card.append(heading); }
-      else card.append(el('h3', label));
-      card.append(el('p', item.assignees?.length ? `Assignees: ${item.assignees.join(', ')}` : 'Unassigned', 'muted'));
-      const links = el('div', undefined, 'actions');
-      const prLink = externalLink('Pull request', item.pr_url);
-      const reportLink = externalLink('Report', item.report_url);
-      if (prLink) links.append(prLink);
-      if (reportLink) links.append(reportLink);
-      if (prLink || reportLink) card.append(links);
-      cards.append(card);
-    }
-    if (items.length) group.append(cards);
-    page.append(group);
-  }
-  return page;
-}
-function grantForm(google) {
-  const details = el('details', undefined, 'grant-form');
-  details.append(el('summary', google ? 'Connect Gmail to create drafts' : 'Add an HTTPS credential'));
-  const fields = {};
-  const field = (key, label, values, initial = '') => {
-    const control = Array.isArray(values) ? picker(label, values, initial) : el('input');
-    if (!Array.isArray(values)) { control.type = values || 'text'; control.value = initial; }
-    if (control.type === 'password') control.autocomplete = 'off';
-    const wrapper = el('label', label + ' '); wrapper.append(control); details.append(wrapper);
-    fields[key] = control;
-  };
-  if (google) field('client_file', 'Google Desktop app client file path');
-  else {
-    field('name', 'Credential name'); field('host', 'HTTPS host[:port]');
-    field('method', 'Method', ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'], 'GET');
-    field('path', 'Exact path'); field('path_prefix', 'Path prefix instead of exact path');
-    field('header', 'Custom header (blank for Bearer Authorization)');
-    field('secret', 'Secret (stored locally in plaintext)', 'password');
-    field('check_path', 'Optional documented free GET check path (runs once)');
-  }
-  field('mode', 'Mode', [['ask', 'Ask'], ['never', 'Never'], ['auto', 'Automatic']], 'ask');
-  field('jobs', 'Allowed job names (comma-separated; blank for interactive)');
-  field('expires', 'Expiry (optional ISO date)');
-  field('cost', 'Cost', [['unknown', 'Unknown'], ['free', 'Free'], ['paid', 'Paid']], 'unknown');
-  field('cost_note', 'Cost note'); field('budget', 'Budget note');
-  const status = el('div');
-  const gmailStatus = async result => {
-    if (result.status === 'complete') { await refresh(); return; }
-    const children = [el('p', result.error || 'Waiting for Gmail consent.')];
-    if (result.url) {
-      const link = el('a', 'Open Google consent'); link.href = result.url;
-      link.target = '_blank'; link.rel = 'noopener noreferrer'; children.push(link);
-    }
-    status.replaceChildren(...children);
-  };
-  const save = button(google ? 'Start Gmail consent' : 'Save credential', async () => {
-    const values = Object.fromEntries(Object.entries(fields).map(([key, control]) => [key, control.value]));
-    if (!globalThis.confirm(`Save ${values.mode} access for ${google ? 'Gmail drafts only' : `${values.method} ${values.host}${values.path || values.path_prefix}`}?${values.check_path ? ` Run GET ${values.check_path} once?` : ''}`)) return;
-    if (fields.secret) fields.secret.value = '';
-    if (google) await gmailStatus(await request('/api/access/gmail-setup', values));
-    else { await request('/api/access/grants', values); await refresh(); }
-  });
-  details.append(save, status);
-  if (google) details.append(button('Check Gmail setup', async () => gmailStatus(await request('/api/access/gmail-setup'))));
-  return details;
-}
-function approvalsPage(state) {
-  const page = section('Approvals', 'Credential rules, pending requests and recent receipts. Approval applies to exactly one request.');
-  page.append(grantForm(false), grantForm(true), button('Turn off all grants', async () => {
-    if (!globalThis.confirm('Set all existing credentials to Never?')) return;
-    await request('/api/access/off', {}); await refresh();
-  }));
-  page.append(el('h2', 'Access grants'));
-  page.append(table(['Credential', 'Host', 'Methods', 'Paths', 'Cost', 'Expiry', 'Last use', 'Callers', 'Controls'],
-    (state.access.grants || []).map(row => {
-      const path = `/api/access/${encodeURIComponent(row.name)}`;
-      const actions = el('div', undefined, 'actions'), mode = picker(`Mode for ${row.name}`,
-        [['ask', 'Ask'], ['never', 'Never'], ['auto', 'Automatic']], row.mode);
-      actions.append(mode, button('Save mode', async () => {
-        if (mode.value === 'auto' && !globalThis.confirm(`Allow ${row.name} to run without one-shot approval?`)) return;
-        await request(`${path}/mode`, {mode: mode.value}); await refresh();
-      }));
-      if ((state.jobs || []).length) {
-        const job = picker(`Job for ${row.name}`, state.jobs.map(item => [item.name, item.name]), state.jobs[0].name);
-        actions.append(job, button('Allow job', async () => {
-          if (!globalThis.confirm(`Allow ${job.value} to use ${row.name}?`)) return;
-          await request(`${path}/allow`, {job: job.value}); await refresh();
-        }));
-      }
-      return [row.name, row.host, chips(row.methods || []), chips([...(row.paths || []), ...(row.exact_paths || [])]),
-        [row.cost, row.cost_note, row.budget].filter(Boolean).join(' · '), dateText(row.expires_at),
-        dateText(row.last_use), chips((row.allowed_jobs || []).map(caller => caller.split('@')[0])), actions];
-    })));
-  page.append(el('h2', 'Pending and recent approvals'));
-  page.append(table(['Requester', 'Credential', 'URL', 'Method', 'Expires', 'Status', 'Action'],
-    (state.approvals || []).map(row => {
-      const action = el('div', undefined, 'actions'), path = `/api/approvals/${encodeURIComponent(row.id)}`;
-      if (row.status === 'pending') {
-        action.append(button('Review request', async () => {
-          const details = await request(path);
-          const grant = state.access.grants.find(item => item.name === details.handle);
-          const inspect = el('details');
-          inspect.open = true;
-          inspect.append(el('summary', 'Inspect one-shot request payload'));
-          inspect.append(payloadValue(details.body));
-          if (details.body !== undefined) {
-            const label = typeof details.body === 'string' ? 'Copy original payload text' : 'Copy structured payload value (serialized)';
-            const copy = el('div', undefined, 'copyable');
-            copy.append(el('span', label), copyButton(details.body, label));
-            inspect.append(copy);
-          }
-          inspect.append(el('p', 'Structured previews are for readability. A copied object value is reserialized here and may not match the request bytes covered by the payload hash.', 'muted'));
-          if (details.body_hash) inspect.append(el('p', 'Payload hash'), copyable(details.body_hash, 'Copy payload hash'));
-          action.replaceChildren(el('p', `${details.requester} · ${details.handle} · Cost: ${grant?.cost || 'unknown'}`),
-            inspect, button('Approve once', async () => { await request(`${path}/approve`, {}); await refresh(); }),
-            button('Deny', async () => { await request(`${path}/deny`, {}); await refresh(); }));
-        }), button('Deny', async () => { await request(`${path}/deny`, {}); await refresh(); }));
-      }
-      return [row.requester, row.handle, row.url, row.method, dateText(row.expires_at), row.status, action];
-    })));
-  page.append(el('h2', 'Recent receipts'));
-  page.append(table(['Time', 'Credential', 'Caller', 'Method', 'Path', 'Status'],
-    (state.access.receipts || []).map(row => [dateText(row.at), row.handle, row.caller, row.method, row.path, row.status])));
-  return page;
-}
-function sessionsPage(state) {
-  const page = section('Sessions', 'Session metadata only; conversation bodies are never read.');
-  const rows = sessionRows(state);
-  page.append(table(['Title', 'Session ID', 'Workspace', 'Last activity'], rows.map(row => [
-    row.title || '(untitled)', copyable(row.id, 'Copy session ID'), row.workspace, dateText(row.modified)
-  ])));
-  if (!rows.length) page.append(el('p', 'No recent sessions.'));
-  return page;
-}
 function svgElement(tag, attributes = {}) {
   const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
   for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, String(value));
   return node;
-}
-function lineChart(rows) {
-  const values = rows.map(row => Number(row.cost)).filter(Number.isFinite);
-  if (!values.length) return el('p', 'No daily spend recorded.');
-  const width = 760, height = 220, left = 52, right = 18, top = 18, bottom = 40;
-  const max = Math.max(1, ...values), count = rows.length;
-  const points = rows.map((row, index) => {
-    const x = count === 1 ? (width + left - right) / 2 : left + index * (width - left - right) / (count - 1);
-    const y = top + (height - top - bottom) * (1 - Number(row.cost || 0) / max);
-    return {x, y, row};
-  });
-  const svg = svgElement('svg', {viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': 'Daily spend line chart', class: 'chart'});
-  const title = svgElement('title'); title.textContent = 'Spend per day'; svg.append(title);
-  svg.append(svgElement('line', {x1: left, y1: height - bottom, x2: width - right, y2: height - bottom, class: 'grid-line'}));
-  svg.append(svgElement('polyline', {points: points.map(point => `${point.x},${point.y}`).join(' '), class: 'series'}));
-  for (const {x, y, row} of points) {
-    const dot = svgElement('circle', {cx: x, cy: y, r: 4, class: 'point'});
-    const tooltip = svgElement('title'); tooltip.textContent = `${row.day}: ${money(row.cost)}`; dot.append(tooltip); svg.append(dot);
-  }
-  const labelIndexes = new Set([0, Math.floor((count - 1) / 2), count - 1]);
-  for (const index of labelIndexes) {
-    const point = points[index]; if (!point) continue;
-    const anchor = count === 1 ? 'middle' : index === 0 ? 'start' : index === count - 1 ? 'end' : 'middle';
-    const label = svgElement('text', {x: point.x, y: height - 12, 'text-anchor': anchor});
-    label.textContent = String(point.row.day || '').slice(0, 10); svg.append(label);
-  }
-  return svg;
-}
-function barChart(titleText, rows, labelFor, valueFor) {
-  const chartRows = rows.filter(row => {
-    const value = valueFor(row);
-    return (typeof value === 'number' && Number.isFinite(value)) || value === null;
-  });
-  const panel = el('div', undefined, 'chart-panel');
-  panel.append(el('h3', titleText));
-  if (!chartRows.length) { panel.append(el('p', 'No recorded aggregate for this chart.')); return panel; }
-  const numericValues = chartRows.map(valueFor).filter(value => typeof value === 'number' && Number.isFinite(value));
-  const width = 850, rowHeight = 34, height = Math.max(48, chartRows.length * rowHeight);
-  const max = Math.max(1, ...numericValues);
-  const svg = svgElement('svg', {viewBox: `0 0 ${width} ${height}`, role: 'img', 'aria-label': titleText, class: 'chart'});
-  chartRows.forEach((row, index) => {
-    const y = index * rowHeight + 4, label = String(labelFor(row)), value = valueFor(row);
-    const textLabel = svgElement('text', {x: 2, y: y + 18});
-    textLabel.textContent = label.length > 38 ? `${label.slice(0, 35)}…` : label;
-    const full = svgElement('title'); full.textContent = label; textLabel.append(full); svg.append(textLabel);
-    if (typeof value === 'number' && Number.isFinite(value)) {
-      const barWidth = Math.max(1, (value / max) * 410);
-      svg.append(svgElement('rect', {x: 245, y: y + 4, width: barWidth, height: 17, rx: 2, class: 'bar'}));
-    }
-    const cost = svgElement('text', {x: 670, y: y + 18});
-    cost.textContent = value === null ? 'No recorded data' : money(value);
-    svg.append(cost);
-  });
-  panel.append(svg);
-  return panel;
-}
-function usagePage(state) {
-  const usage = state.usage || {};
-  const page = section('Usage', 'Totals and model/role costs use rolling windows (7×24h and 30×24h); daily spend is grouped by UTC calendar day. No model attribution is inferred.');
-  if (usage.empty || usage.error) page.append(el('p', usage.empty || usage.error));
-  const totals = usage.totals || {};
-  page.append(table(['Period', 'Spend'], [['Today', money(totals.today)], ['Last 7 days', money(totals.week)], ['Last 30 days', money(totals.month)]]));
-  page.append(el('h2', 'Spend by day · UTC'), lineChart(usage.daily || []));
-  const modelRows = usage.models || [];
-  page.append(barChart('Spend by model', modelRows,
-    row => `${row.provider || 'Unknown provider'} · ${row.model || 'Unknown model'}`, row => row.cost));
-  const roleStats = usage.roles;
-  const roles = Array.isArray(roleStats) ? roleStats : [];
-  if (!Array.isArray(roleStats)) page.append(el('p', 'Role spend is unavailable because this stats database has no recorded role-cost column.'));
-  if (roles.some(row => row.cost === null)) page.append(el('p', 'Some role costs have no recorded data.'));
-  page.append(barChart('Spend by role', roles, row => row.role, row => row.cost));
-  return page;
 }
 function usageGauge(window) {
   const gauge = el('figure', undefined, 'usage-gauge');
@@ -1558,12 +602,10 @@ function modelLine(label, selector, catalog, workspace = false) {
 }
 function mainModelCard(state, catalogPromise = request('/api/main-model')) {
   const card = el('section', undefined, 'main-model-card');
-  const heading = el('div', undefined, 'main-model-heading');
-  heading.append(el('h2', 'Main model'));
   const current = el('div', undefined, 'main-model-current');
   const editor = el('form', undefined, 'main-model-editor');
   editor.hidden = true;
-  card.append(heading, current, editor);
+  card.append(el('h2', 'Main model'), current, editor);
 
   const setting = modelSettingForState(state);
   const roles = SubscriptionAi.mapping(setting?.value);
@@ -1571,61 +613,128 @@ function mainModelCard(state, catalogPromise = request('/api/main-model')) {
   const workspaceRoles = SubscriptionAi.mapping(setting?.workspace_models ?? setting?.workspace_editor);
   const userDefault = userRoles.default || roles.default;
   const effectiveDefault = roles.default || userDefault;
-  const currentBoard = roles.orchestrator || userRoles.orchestrator;
-  const renderCurrent = (catalog, proposed = userDefault) => {
-    current.replaceChildren();
-    if (workspaceRoles.default) {
-      current.append(
-        modelLine('Chats', proposed || userDefault, catalog),
-        modelLine('Workspace', effectiveDefault, catalog, true)
-      );
-      if (workspaceRoles.orchestrator) {
-        current.append(
-          modelLine('Board', userRoles.orchestrator || currentBoard, catalog),
-          modelLine('Workspace · Board', currentBoard, catalog, true)
-        );
-      } else if (currentBoard && currentBoard !== proposed) {
-        current.append(modelLine('Board', currentBoard, catalog));
-      }
-      return;
-    }
-    if (currentBoard && currentBoard !== proposed) {
-      current.append(modelLine('Chats', proposed, catalog), modelLine('Board', currentBoard, catalog));
-    } else {
-      current.append(modelLine('', proposed, catalog));
-    }
-    if (workspaceRoles.orchestrator) {
-      current.append(modelLine('Workspace · Board', currentBoard, catalog, true));
-    }
-  };
-  renderCurrent(null);
-
+  const userBoard = userRoles.orchestrator || roles.orchestrator;
+  const effectiveBoard = roles.orchestrator || userBoard;
+  const boardSetting = state.configuration?.settings?.find(row => row.key === 'board.repo');
+  const boardConnected = typeof boardSetting?.value === 'string' && boardSetting.value.trim() !== '';
+  const editable = !setting?.locked && setting?.editor !== undefined;
+  let catalogData;
+  let chatModels = [];
+  let boardModels = [];
+  let editingRole = 'default';
+  let editingCurrent = SubscriptionAi.splitEffort(userDefault || '');
   let modelSelect;
   let effortSelect;
+  let effortLabel;
   let providersNote;
-  let availableModels = [];
-  let catalogData = null;
   let saveError;
-  const updateProviderNote = () => {
-    if (!providersNote) return;
-    const choice = state.configuration?.settings?.find(row => row.key === 'providers')?.value || 'both';
+
+  function changeButton(role) {
+    const buttonNode = button('Change', () => edit(role));
+    buttonNode.setAttribute('aria-label', role === 'default' ? 'Change Chats model' : 'Change Board model');
+    buttonNode.disabled = true;
+    return buttonNode;
+  }
+  const chatChange = changeButton('default');
+  const boardChange = changeButton('orchestrator');
+  function renderCurrent(catalog, proposedChat = userDefault, proposedBoard = userBoard) {
+    current.replaceChildren();
+    const line = (label, selector, workspace, change) => {
+      if (!change) {
+        current.append(modelLine(label, selector, catalog, workspace));
+        return;
+      }
+      const row = el('div', undefined, 'main-model-choice');
+      row.append(modelLine(label, selector, catalog, workspace), change);
+      current.append(row);
+    };
+    line(boardConnected ? 'Chats' : '', proposedChat, false, chatChange);
+    if (boardConnected) line('Board', proposedBoard, false, boardChange);
+    if (workspaceRoles.default) line('Workspace', effectiveDefault, true, null);
+    if (boardConnected && workspaceRoles.orchestrator) {
+      line('Workspace · Board', effectiveBoard, true, null);
+    }
+  }
+  renderCurrent(null);
+
+  function modelsForRole(role) {
+    return role === 'orchestrator' ? boardModels : chatModels;
+  }
+  function updateProviderNote() {
     providersNote.replaceChildren();
-    if (modelSelect.value.startsWith('llama.cpp/') && ['both', 'claude', 'openai'].includes(choice)) {
+    const choice = state.configuration?.settings?.find(row => row.key === 'providers')?.value || 'both';
+    if (editingRole === 'default' && modelSelect.value.startsWith('llama.cpp/')
+      && ['both', 'claude', 'openai'].includes(choice)) {
       providersNote.append(el('span', `Providers: ${choice} → custom`, 'main-model-provider-change'));
     }
-  };
-  const change = button('Change', () => {
+  }
+  function preview() {
+    const effort = effortSelect && !effortSelect.hidden && effortSelect.value;
+    const selector = modelSelect.value + (effort ? `:${effort}` : '');
+    renderCurrent(
+      catalogData,
+      editingRole === 'default' ? selector : userDefault,
+      editingRole === 'orchestrator' ? selector : userBoard
+    );
+  }
+  function syncEfforts() {
+    const model = modelsForRole(editingRole).find(row => row.selector === modelSelect.value);
+    effortSelect.replaceChildren();
+    for (const level of model?.efforts || []) {
+      const option = el('option', level);
+      option.value = level;
+      effortSelect.append(option);
+    }
+    effortSelect.hidden = !(model?.efforts?.length);
+    effortLabel.hidden = effortSelect.hidden;
+    if (!effortSelect.hidden) {
+      const defaultOption = el('option', 'Default');
+      defaultOption.value = '';
+      effortSelect.prepend(defaultOption);
+      const initial = modelSelect.value === editingCurrent.selector && model?.efforts.includes(editingCurrent.effort)
+        ? editingCurrent.effort : '';
+      effortSelect.value = initial || '';
+    }
+    updateProviderNote();
+    preview();
+  }
+  function loadOptions(role) {
+    editingRole = role;
+    const models = modelsForRole(role);
+    const selector = role === 'orchestrator' ? userBoard : userDefault;
+    editingCurrent = SubscriptionAi.splitEffort(selector || '');
+    modelSelect.replaceChildren();
+    for (const group of ['Subscription', 'Local']) {
+      const rows = models.filter(model => model.group === group);
+      if (!rows.length) continue;
+      const optgroup = el('optgroup');
+      optgroup.label = group;
+      for (const model of rows) {
+        const option = el('option', `${model.name} · ${model.id || model.selector}`);
+        option.value = model.selector;
+        optgroup.append(option);
+      }
+      modelSelect.append(optgroup);
+    }
+    if (modelSelect.options.length) {
+      modelSelect.value = models.some(model => model.selector === editingCurrent.selector)
+        ? editingCurrent.selector : modelSelect.options[0].value;
+    }
+    syncEfforts();
+  }
+  function edit(role) {
+    if (!catalogData || !modelsForRole(role).length) return;
+    saveError.textContent = '';
+    loadOptions(role);
     editor.hidden = false;
-    change.hidden = true;
-    modelSelect?.focus();
-  });
-  change.disabled = true;
+    modelSelect.focus();
+  }
+
   const cancel = button('Cancel', () => {
     editor.hidden = true;
-    change.hidden = Boolean(setting?.locked || setting?.editor === undefined);
-    change.focus();
+    renderCurrent(catalogData);
+    (editingRole === 'orchestrator' ? boardChange : chatChange).focus();
   });
-  editor.append(cancel);
   const save = button('Save', async () => {
     if (!modelSelect?.value) return;
     const selector = modelSelect.value + (effortSelect && !effortSelect.hidden && effortSelect.value
@@ -1636,7 +745,7 @@ function mainModelCard(state, catalogPromise = request('/api/main-model')) {
     save.textContent = 'Saving…';
     saveError.textContent = '';
     try {
-      await request('/api/main-model', {selector});
+      await request('/api/main-model', {role: editingRole, selector});
       await refresh();
     } catch (failure) {
       saveError.textContent = failure.message;
@@ -1644,10 +753,21 @@ function mainModelCard(state, catalogPromise = request('/api/main-model')) {
       controls.forEach((control, index) => { control.disabled = disabled[index]; });
     }
   });
-  const actions = el('div', undefined, 'actions');
-  actions.append(change);
-  heading.append(actions);
+  modelSelect = el('select');
+  modelSelect.setAttribute('aria-label', 'Model');
+  effortLabel = el('label', 'Effort');
+  effortSelect = el('select');
+  effortSelect.setAttribute('aria-label', 'Effort');
+  providersNote = el('div', undefined, 'main-model-provider-note');
+  saveError = el('p', '', 'native-inline-error');
+  saveError.setAttribute('role', 'alert');
+  const controls = el('div', undefined, 'main-model-controls');
+  effortLabel.append(effortSelect);
+  controls.append(modelSelect, effortLabel, providersNote);
+  editor.append(controls, saveError, cancel, save);
   editor.addEventListener('submit', event => { event.preventDefault(); save.click(); });
+  modelSelect.addEventListener('change', syncEfforts);
+  effortSelect.addEventListener('change', preview);
 
   catalogPromise.then(data => {
     if (!card.isConnected) return;
@@ -1656,72 +776,16 @@ function mainModelCard(state, catalogPromise = request('/api/main-model')) {
       current.append(el('p', data.error, 'native-inline-error'));
       return;
     }
-    const currentSelectors = [userDefault, effectiveDefault, currentBoard, workspaceRoles.default, workspaceRoles.orchestrator];
-    const available = SubscriptionAi.options(data, currentSelectors);
-    availableModels = available.subscription.concat(available.local);
-    modelSelect = el('select');
-    modelSelect.setAttribute('aria-label', 'Model');
-    for (const [group, rows] of [['Subscription', available.subscription], ['Local', available.local]]) {
-      if (!rows.length) continue;
-      const optgroup = el('optgroup');
-      optgroup.label = group;
-      for (const model of rows) {
-        const secondary = model.id || model.selector;
-        const option = el('option', `${model.name} · ${secondary}`);
-        option.value = model.selector;
-        optgroup.append(option);
-      }
-      modelSelect.append(optgroup);
-    }
-    if (!modelSelect.options.length) {
-      current.append(el('p', data.catalog_error || 'No available models', 'muted'));
-      return;
-    }
+    const available = SubscriptionAi.options(data);
+    chatModels = available.subscription.concat(available.local);
+    boardModels = SubscriptionAi.options({
+      models: data.board_models || [],
+      local_models: []
+    }).subscription;
+    chatChange.disabled = !editable || !chatModels.length;
+    boardChange.disabled = !editable || !boardConnected || !boardModels.length;
+    renderCurrent(data);
     if (data.catalog_error) current.append(el('p', data.catalog_error, 'native-inline-error'));
-    const currentParts = SubscriptionAi.splitEffort(userDefault || '');
-    modelSelect.value = availableModels.some(row => row.selector === currentParts.selector)
-      ? currentParts.selector : modelSelect.options[0].value;
-    const effortLabel = el('label', 'Effort');
-    effortSelect = el('select');
-    effortSelect.setAttribute('aria-label', 'Effort');
-    providersNote = el('div', undefined, 'main-model-provider-note');
-    saveError = el('p', '', 'native-inline-error');
-    saveError.setAttribute('role', 'alert');
-    const preview = () => {
-      const effort = effortSelect && !effortSelect.hidden && effortSelect.value;
-      const selector = modelSelect.value + (effort ? `:${effort}` : '');
-      renderCurrent(catalogData, selector);
-    };
-    const syncEfforts = () => {
-      const model = availableModels.find(row => row.selector === modelSelect.value);
-      effortSelect.replaceChildren();
-      for (const level of model?.efforts || []) {
-        const option = el('option', level);
-        option.value = level;
-        effortSelect.append(option);
-      }
-      effortSelect.hidden = !(model?.efforts?.length);
-      effortLabel.hidden = effortSelect.hidden;
-      if (!effortSelect.hidden) {
-        const defaultOption = el('option', 'Default');
-        defaultOption.value = '';
-        effortSelect.prepend(defaultOption);
-        const initial = modelSelect.value === currentParts.selector && model?.efforts.includes(currentParts.effort)
-          ? currentParts.effort : '';
-        effortSelect.value = initial || '';
-      }
-      updateProviderNote();
-      preview();
-    };
-    syncEfforts();
-    modelSelect.addEventListener('change', syncEfforts);
-    effortSelect.addEventListener('change', preview);
-    effortLabel.append(effortSelect);
-    const controls = el('div', undefined, 'main-model-controls');
-    controls.append(modelSelect, effortLabel, providersNote);
-    editor.prepend(controls, saveError, save);
-    change.disabled = Boolean(setting?.locked || setting?.editor === undefined);
-    change.disabled ||= !modelSelect.options.length;
   }).catch(failure => {
     if (card.isConnected) current.append(el('p', failure.message, 'native-inline-error'));
   });
@@ -1960,30 +1024,28 @@ function localAiChart(samples) {
 }
 
 let usageRequest;
-function nativeUsage(state, overview = false) {
+function overviewPage(state) {
   const page = section('Overview');
-  if (overview) {
-    const preferences = Object.fromEntries((state.configuration?.settings || []).map(row => [row.key, row.value]));
-    const strip = el('div', undefined, 'overview-strip');
-    const board = el('div');
-    const repo = preferences['board.repo'];
-    board.append(el('h2', 'Board'), el('strong', state.configuration?.error ? 'Unavailable' : repo || 'Disconnected'));
-    page.append(automationPanel(false));
-    const updates = el('div');
-    const status = el('output', 'Not checked', 'badge');
-    const action = button('Check for update', async () => {
-      status.textContent = 'Checking…';
-      try {
-        const result = await request('/api/update-check', {});
-        status.textContent = result.status || result.error;
-      } catch (failure) { status.textContent = failure.message; }
-    });
-    const controls = el('div', undefined, 'actions');
-    controls.append(action, el('code', 'strm update --check'));
-    updates.append(el('h2', 'Updates'), status, controls);
-    strip.append(board, updates);
-    page.append(strip, el('h2', 'Usage'));
-  }
+  const preferences = Object.fromEntries((state.configuration?.settings || []).map(row => [row.key, row.value]));
+  const strip = el('div', undefined, 'overview-strip');
+  const board = el('div');
+  const repo = preferences['board.repo'];
+  board.append(el('h2', 'Board'), el('strong', state.configuration?.error ? 'Unavailable' : repo || 'Disconnected'));
+  page.append(automationPanel(false));
+  const updates = el('div');
+  const status = el('output', 'Not checked', 'badge');
+  const action = button('Check for update', async () => {
+    status.textContent = 'Checking…';
+    try {
+      const result = await request('/api/update-check', {});
+      status.textContent = result.status || result.error;
+    } catch (failure) { status.textContent = failure.message; }
+  });
+  const controls = el('div', undefined, 'actions');
+  controls.append(action, el('code', 'strm update --check'));
+  updates.append(el('h2', 'Updates'), status, controls);
+  strip.append(board, updates);
+  page.append(strip, el('h2', 'Usage'));
   const limits = el('div', 'Loading usage…', 'usage-overview');
   page.append(limits);
   usageRequest ??= request('/api/usage', {});
@@ -2197,6 +1259,20 @@ function nativeAutomation() {
   return page;
 }
 
+function safeHref(raw) {
+  if (/^#[\w-]+$/.test(raw)) return raw;
+  try {
+    const url = new URL(raw, location.href);
+    return ['http:', 'https:', 'mailto:'].includes(url.protocol) ? url.href : null;
+  } catch { return null; }
+}
+function externalLink(label, raw) {
+  const href = safeHref(raw || '');
+  if (!href || !/^https?:$/.test(new URL(href).protocol)) return null;
+  const link = el('a', label);
+  link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer';
+  return link;
+}
 function autoTopic({label, repo, card, model, live, count, end, result, recent}) {
   const row = el('details', undefined, 'session-entry');
   row.dataset.topic = label;
@@ -2341,37 +1417,20 @@ function updatesPage(state) {
   return page;
 }
 
-const pageEntries = nativeDashboard
-  ? [
-    ['overview', 'Overview', null, state => nativeUsage(state, true)],
-    ['subscription-ai', 'Subscription AI', 'Config', subscriptionAiPage],
-    ['local-ai', 'Local AI', 'Config', localAiPage],
-    ['config', 'All settings', 'Config', nativeConfig],
-    ['agents', 'Agents', null, nativeAgents],
-    ['skills', 'Skills', null, nativeSkills],
-    ['automation', 'Automation', null, nativeAutomation],
-    ['sessions', 'Sessions', null, nativeSessions],
-    ['updates', 'Updates', null, updatesPage],
-    ['wiki', 'Wiki', null, () => nativeWiki(location.hash.slice(1).toLowerCase().replace(/^wiki-/, ''))]
-  ]
-  : [
-    ['home', 'Overview', null, homePage], ['usage', 'Usage', null, usagePage], ['agents', 'Agents', null, agentsPage],
-    ['sessions', 'Sessions', null, sessionsPage], ['skills', 'Skills', null, skillPanel], ['config', 'Config', null, (state) => {
-      const page = section('Config', 'Review effective settings, where they come from and whether derived consumers are in sync.');
-      renderConfig(state, page);
-      return page;
-    }], ['updates', 'Updates', null, updatesPage],
-    ['wiki', 'Wiki', null, () => nativeWiki(location.hash.slice(1).toLowerCase().replace(/^wiki-/, ''))],
-    ['jobs', 'Jobs', 'More', jobsPage], ['approvals', 'Approvals', 'More', approvalsPage], ['brain', 'Brain', 'More', brainPage],
-    ['board', 'Board', 'More', boardPage], ['architecture', 'Architecture', 'More', architecturePage],
-    ['models', 'Models', 'More', modelsPage], ['commands', 'Commands', 'More', commandsPage],
-    ['rules', 'Rules', 'More', rulesPage], ['files', 'Files and paths', 'More', filesPage]
-  ];
+const pageEntries = [
+  ['overview', 'Overview', null, overviewPage],
+  ['subscription-ai', 'Subscription AI', 'Config', subscriptionAiPage],
+  ['local-ai', 'Local AI', 'Config', localAiPage],
+  ['config', 'All settings', 'Config', nativeConfig],
+  ['agents', 'Agents', null, nativeAgents],
+  ['skills', 'Skills', null, nativeSkills],
+  ['automation', 'Automation', null, nativeAutomation],
+  ['sessions', 'Sessions', null, nativeSessions],
+  ['updates', 'Updates', null, updatesPage],
+  ['wiki', 'Wiki', null, () => nativeWiki(location.hash.slice(1).toLowerCase().replace(/^wiki-/, ''))]
+];
 const pageMap = Object.fromEntries(pageEntries.map(entry => [entry[0], entry]));
-const aliases = nativeDashboard ? {usage: 'subscription-ai'} : {
-  overview: 'home', access: 'approvals', settings: 'config', configuration: 'config', capabilities: 'commands',
-  mcp: 'skills', instructions: 'rules', directories: 'files',
-};
+const aliases = {usage: 'subscription-ai'};
 
 const navLinks = [];
 const navGroupNodes = new Map();
@@ -2384,37 +1443,16 @@ for (const [id, label, group] of pageEntries) {
   lastGroup = group;
   const link = el('a', label); link.href = `#${id}`;
   if (group === 'Config') link.className = 'nav-nested';
-  const count = id === 'approvals' ? el('span', '0', 'nav-count') : null;
-  if (count) { count.hidden = true; link.append(count); }
-  nav.append(link); navLinks.push({id, label, link, count, group});
-}
-function filterSettings() {
-  if (nativeDashboard) { filterNativeSettings(); return; }
-  const query = search.value.trim().toLowerCase();
-  let visible = false;
-  for (const item of settingNodes) {
-    const groupMatches = item.group.toLowerCase().includes(query);
-    const matches = !query || item.key.includes(query) || groupMatches;
-    const included = showAllSettings || item.changed || Boolean(query && matches);
-    item.node.hidden = !matches || !included;
-    if (!item.node.hidden) visible = true;
-  }
-  for (const group of settingGroups) group.node.hidden = !group.items.some(item => !item.node.hidden);
-  if (settingsEmptyNote) {
-    settingsEmptyNote.hidden = visible;
-    if (!visible) settingsEmptyNote.textContent = query ? 'No settings match this search.'
-      : showAllSettings ? 'No settings are reported.' : 'No settings differ from their defaults.';
-  }
+  nav.append(link); navLinks.push({id, label, link, group});
 }
 
 function filterNavigation() {
   const query = search.value.trim().toLowerCase();
   let visible = 0;
   const groupCounts = new Map();
-  const pending = (currentState?.approvals || []).filter(row => row.status === 'pending').length;
   for (const item of navLinks) {
     const settingsMatch = item.id === 'config' && (currentState?.configuration?.settings || []).some(row =>
-      `${settingSearch(row.key)} ${nativeDashboard ? `${configLabels[row.key] || ''} ${row.description || ''}` : ''}`.toLowerCase().includes(query));
+      `${settingSearch(row.key)} ${configLabels[row.key] || ''} ${row.description || ''}`.toLowerCase().includes(query));
 
     const show = !query || item.label.toLowerCase().includes(query) || item.id.includes(query)
       || item.group?.toLowerCase().includes(query) || settingsMatch;
@@ -2423,16 +1461,11 @@ function filterNavigation() {
       visible++;
       if (item.group) groupCounts.set(item.group, (groupCounts.get(item.group) || 0) + 1);
     }
-    if (item.count) {
-      item.count.textContent = String(pending);
-      item.count.hidden = pending === 0;
-    }
   }
   for (const [label, heading] of navGroupNodes) heading.hidden = !(groupCounts.get(label) || 0);
   navEmpty.hidden = visible !== 0;
   clearSearch.hidden = !search.value;
-  if (nativeDashboard) filterNativeSettings();
-  else filterSettings();
+  filterNativeSettings();
 }
 
 function routeFromHash() {
@@ -2440,13 +1473,10 @@ function routeFromHash() {
   try { raw = decodeURIComponent(location.hash.slice(1)).toLowerCase(); } catch {}
   if (raw.startsWith('wiki-') && nativeTopics.some(topic => `wiki-${topic[0]}` === raw)) {
     currentPage = 'wiki';
-    pendingSectionAnchor = null;
     renderPage();
     return;
   }
-  const aliasTarget = !nativeDashboard && (raw === 'models' ? 'config-models' : raw === 'usage' ? 'config-usage' : null);
-  pendingSectionAnchor = aliasTarget;
-  const normalized = aliasTarget ? 'config' : aliases[raw] || raw;
+  const normalized = aliases[raw] || raw;
   if (!Object.hasOwn(pageMap, normalized)) {
     currentPage = pageEntries[0][0];
     if (location.hash) history.replaceState(null, '', `#${currentPage}`);
@@ -2460,10 +1490,6 @@ function renderPage() {
   const page = pageMap[currentPage][3](currentState);
   page.id = currentPage;
   content.append(page);
-  if (pendingSectionAnchor) {
-    document.getElementById(pendingSectionAnchor)?.scrollIntoView({behavior: 'smooth', block: 'start'});
-    pendingSectionAnchor = null;
-  }
   for (const item of navLinks) {
     if (item.id === currentPage) item.link.setAttribute('aria-current', 'page');
     else item.link.removeAttribute('aria-current');
@@ -2476,7 +1502,6 @@ async function refresh() {
   try {
     currentState = await request('/api/state');
     usageRequest = null;
-    if (currentPage === 'board') boardValue = null;
     renderPage();
   } catch (failure) { error.textContent = failure.message; }
   finally { refreshButton.disabled = false; }

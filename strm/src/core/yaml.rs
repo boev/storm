@@ -72,6 +72,30 @@ pub enum Value {
     Sequence(Vec<Value>),
     Mapping(Mapping),
 }
+pub(crate) fn as_mapping(value: &Value) -> Option<&Mapping> {
+    match value {
+        Value::Mapping(map) => Some(map),
+        _ => None,
+    }
+}
+
+pub(crate) fn as_sequence(value: &Value) -> Option<&[Value]> {
+    match value {
+        Value::Sequence(items) => Some(items),
+        _ => None,
+    }
+}
+
+pub(crate) fn mapping<'a>(parent: &'a Mapping, key: &str) -> Option<&'a Mapping> {
+    parent.get(key).and_then(as_mapping)
+}
+
+pub(crate) fn text(value: Option<&Value>) -> Option<&str> {
+    match value {
+        Some(Value::String(text)) => Some(text),
+        _ => None,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum YamlError {

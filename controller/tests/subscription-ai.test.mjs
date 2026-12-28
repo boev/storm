@@ -4,7 +4,7 @@ import '../dashboard/subscription-ai.js';
 
 const {mapping, options, rolesForProvider, splitEffort} = globalThis.SubscriptionAi;
 
-test('model options keep signed-in live models and configured local model ids', () => {
+test('model options map catalog rows and configured local model ids', () => {
   const grouped = options({
     providers: [
       {provider: 'anthropic', auth_status: 'signed in', accountId: 'private-fixture'},
@@ -18,8 +18,8 @@ test('model options keep signed-in live models and configured local model ids', 
       {selector: 'llama.cpp/fixture-local', id: 'fixture-local', name: 'Synthetic Local'}
     ]
   });
-  assert.deepEqual(grouped.subscription.map(row => row.selector), ['anthropic/fixture']);
-  assert.deepEqual(grouped.subscription[0].efforts, ['high']);
+  assert.deepEqual(grouped.subscription.map(row => row.selector), ['anthropic/fixture', 'unavailable/hidden']);
+  assert.deepEqual(grouped.subscription[0].efforts, ['high', 'unsupported']);
   assert.deepEqual(grouped.local.map(row => row.selector), ['llama.cpp/fixture-local']);
   assert.deepEqual(grouped.local[0].efforts, []);
   assert.equal(grouped.local[0].name, 'Synthetic Local');
@@ -55,19 +55,3 @@ test('effort suffix is kept separate from the model selector', () => {
   assert.deepEqual(splitEffort('llama.cpp/model:high'), {selector: 'llama.cpp/model:high', effort: null});
 });
 
-test('dated duplicates are omitted except for the current model', () => {
-  const snapshot = {
-    providers: [{provider: 'anthropic', auth_status: 'signed in'}],
-    models: [
-      {provider: 'anthropic', selector: 'anthropic/claude-haiku-4-5', name: 'Haiku'},
-      {provider: 'anthropic', selector: 'anthropic/claude-haiku-4-5-20251001', name: 'Haiku dated'}
-    ]
-  };
-  assert.deepEqual(options(snapshot).subscription.map(row => row.selector), [
-    'anthropic/claude-haiku-4-5'
-  ]);
-  assert.deepEqual(options(snapshot, 'anthropic/claude-haiku-4-5-20251001').subscription.map(row => row.selector), [
-    'anthropic/claude-haiku-4-5',
-    'anthropic/claude-haiku-4-5-20251001'
-  ]);
-});

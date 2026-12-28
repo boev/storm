@@ -30,6 +30,20 @@ local_ai: []"
 );
 const OMP_DEFAULTS: &str = include_str!("../../../controller/defaults.yml");
 const POLICY: &str = include_str!("../../../controller/policy.json");
+const USER_ONLY: &[&str] = &[
+    "claude_code_skills",
+    "web",
+    "dictation",
+    "board",
+    "update",
+    "theme",
+    "view",
+    "setup",
+    "workspaces",
+    "packs",
+    "note_folders",
+    "local_ai",
+];
 
 #[rustfmt::skip]
 pub(crate) const OMP_FEATURES: &[(&str, &str, bool)] = &[
@@ -283,20 +297,6 @@ fn check_unlocked(key: &str) -> Result<(), ConfigError> {
 }
 
 fn check_workspace_key(key: &str) -> Result<(), ConfigError> {
-    const USER_ONLY: &[&str] = &[
-        "claude_code_skills",
-        "web",
-        "dictation",
-        "board",
-        "update",
-        "theme",
-        "view",
-        "setup",
-        "workspaces",
-        "packs",
-        "note_folders",
-        "local_ai",
-    ];
     let top = key.split('.').next().unwrap_or_default();
     if USER_ONLY.contains(&top) {
         return Err(invalid(format!(
@@ -594,20 +594,7 @@ fn explanation(
 }
 
 fn check_workspace(profile: &Mapping) -> Result<(), ConfigError> {
-    for key in [
-        "claude_code_skills",
-        "web",
-        "dictation",
-        "board",
-        "update",
-        "theme",
-        "view",
-        "setup",
-        "workspaces",
-        "packs",
-        "note_folders",
-        "local_ai",
-    ] {
+    for &key in USER_ONLY {
         if profile.contains_key(key) {
             return Err(invalid(format!(
                 "Configure {key} in the user Storm profile, not the workspace"

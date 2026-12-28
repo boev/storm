@@ -1,8 +1,8 @@
 # Storm AI changelog
 
 ## Unreleased
-- **Local AI.** Monitor configured loopback model servers, live token rates and local hardware in the dashboard. Optional router model IDs are inspected without loading or waking models that are not loaded. Configure up to eight servers under `local_ai` in `storm.yml`. The Local AI page shares the Main model picker with Subscription AI.
-- **Subscription AI.** View signed-in provider status, plans, usage windows and model roles. Change the Main model from the live signed-in catalog or a configured local model; provider-scope changes preserve other saved roles. Config groups Subscription AI, Local AI and All settings. `#usage` opens Subscription AI.
+- **Local AI.** Monitor configured loopback model servers, live token rates and local hardware in the dashboard. Optional router model IDs are inspected without loading or waking models that are not loaded. Configure up to eight servers under `local_ai` in `storm.yml`.
+- **Subscription AI.** View signed-in provider status, plans, usage windows and model roles. Choose Chats and connected Board models separately; Board choices follow its model rules, and changes preserve the other role. Configured local models are available for Chats. Config groups Subscription AI, Local AI and All settings. `#usage` opens Subscription AI.
 - Releases before this one refuse local AI settings or a local main model; remove `local_ai` and select a subscription main model before going back.
 - **Skills servers.** Connect a skills server with `strm skills connect URL`, browse `strm skills available`, and stage a listed skill with `strm skills add NAME`. Disconnecting removes the connection but keeps saved skills.
 

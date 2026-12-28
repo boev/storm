@@ -1,6 +1,6 @@
 use crate::core::{
     launch_config,
-    yaml::{self, Mapping, Value},
+    yaml::{self, as_mapping, as_sequence, text, Mapping, Value},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -579,30 +579,6 @@ fn mapping<const N: usize>(entries: [(&str, Value); N]) -> Value {
             .map(|(key, value)| (key.to_owned(), value))
             .collect(),
     )
-}
-
-fn as_mapping(value: &Value) -> Option<&Mapping> {
-    if let Value::Mapping(map) = value {
-        Some(map)
-    } else {
-        None
-    }
-}
-
-fn as_sequence(value: &Value) -> Option<&[Value]> {
-    if let Value::Sequence(items) = value {
-        Some(items)
-    } else {
-        None
-    }
-}
-
-fn text(value: Option<&Value>) -> Option<&str> {
-    if let Some(Value::String(value)) = value {
-        Some(value)
-    } else {
-        None
-    }
 }
 
 fn number(value: Option<&Value>) -> Option<f64> {

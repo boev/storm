@@ -4,7 +4,7 @@ use crate::{
         config::OMP_FEATURES,
         config_format::{dump, flow},
         skill::contains_secret,
-        yaml::{Mapping, Value},
+        yaml::{as_mapping, as_sequence, mapping, text, Mapping, Value},
     },
     ports::Files,
 };
@@ -121,6 +121,7 @@ pub(crate) fn set(
 pub(crate) fn set_main_model(
     files: &dyn Files,
     location: Location<'_>,
+    role: &str,
     selection: &str,
     catalog: &Value,
 ) -> Result<(), String> {
@@ -130,7 +131,13 @@ pub(crate) fn set_main_model(
     {
         return Err("Main model cannot be edited in the dashboard".into());
     }
+    if !matches!(role, "default" | "orchestrator") {
+        return Err("Choose Chats or Board".into());
+    }
     let local_selector = selection.starts_with("llama.cpp/");
+    if local_selector && role != "default" {
+        return Err("The board cannot use a local model".into());
+    }
     let (selector, effort) = if local_selector {
         (selection, None)
     } else {
@@ -148,7 +155,7 @@ pub(crate) fn set_main_model(
     } else {
         let catalog = as_mapping(catalog)
             .ok_or_else(|| "Choose a model from the available model list".to_owned())?;
-        let rows = sequence(catalog.get("models"));
+        let rows = catalog.get("models").and_then(as_sequence);
         let Some(row) = rows
             .into_iter()
             .flatten()
@@ -159,7 +166,9 @@ pub(crate) fn set_main_model(
         };
         let provider = text(row.get("provider"))
             .ok_or_else(|| "Choose a model from the available model list".to_owned())?;
-        let signed_in = sequence(catalog.get("providers"))
+        let signed_in = catalog
+            .get("providers")
+            .and_then(as_sequence)
             .into_iter()
             .flatten()
             .filter_map(as_mapping)
@@ -170,7 +179,9 @@ pub(crate) fn set_main_model(
         if !signed_in {
             return Err("Sign in to this provider before choosing its model".into());
         }
-        supported_efforts = sequence(row.get("efforts"))
+        supported_efforts = row
+            .get("efforts")
+            .and_then(as_sequence)
             .into_iter()
             .flatten()
             .filter_map(|value| text(Some(value)))
@@ -196,14 +207,16 @@ pub(crate) fn set_main_model(
             crate::core::config::ConfigError::Invalid("models must be a mapping".into())
         })?;
         let choice = text(effective.get("providers")).unwrap_or("both");
+        let board_connected = mapping(effective, "board")
+            .and_then(|board| text(board.get("repo")))
+            .is_some_and(|repo| !repo.trim().is_empty());
         let mut next_models = effective_models.clone();
-        next_models.insert("default".into(), Value::String(saved_selector.clone()));
+        next_models.insert(role.into(), Value::String(saved_selector.clone()));
 
-        let has_orchestrator = effective_models.contains_key("orchestrator");
         if local_selector {
             crate::core::config::validate_local_ai(effective)?;
             let id = selector.strip_prefix("llama.cpp/").unwrap_or_default();
-            let configured = sequence(effective.get("local_ai"))
+            let configured = effective.get("local_ai").and_then(as_sequence)
                 .into_iter()
                 .flatten()
                 .filter_map(as_mapping)
@@ -214,21 +227,22 @@ pub(crate) fn set_main_model(
                 ));
             }
         }
-        let board_accepts_model = crate::adapters::board_host::dashboard_model_permitted(
-            selector,
-            effective_value,
-            catalog,
-        );
-        if has_orchestrator && board_accepts_model {
-            next_models.insert("orchestrator".into(), Value::String(saved_selector.clone()));
+        if role == "orchestrator"
+            && (!board_connected
+                || !crate::adapters::board_host::dashboard_model_permitted(
+                    selector,
+                    effective_value,
+                    catalog,
+                ))
+        {
+            return Err(crate::core::config::ConfigError::Invalid(
+                "Choose a model accepted by the board".into(),
+            ));
         }
 
         let mut user_models = mapping(profile, "models").cloned().unwrap_or_default();
         let previous_user_models = user_models.clone();
-        user_models.insert("default".into(), Value::String(saved_selector.clone()));
-        if has_orchestrator && board_accepts_model {
-            user_models.insert("orchestrator".into(), Value::String(saved_selector.clone()));
-        }
+        user_models.insert(role.into(), Value::String(saved_selector.clone()));
 
         let switches_to_custom = local_selector && matches!(choice, "both" | "claude" | "openai");
         if switches_to_custom
@@ -280,10 +294,45 @@ pub(crate) fn set_main_model(
         let candidate_models = mapping(candidate_settings, "models").ok_or_else(|| {
             crate::core::config::ConfigError::Invalid("models must be a mapping".into())
         })?;
-        let admitted = crate::core::launch_config::selected_providers(
-            text(candidate_settings.get("providers")).unwrap_or("both"),
-            candidate_models,
+        let candidate_choice = text(candidate_settings.get("providers")).unwrap_or("both");
+        let previously_admitted = crate::core::launch_config::selected_providers(
+            choice,
+            effective_models,
         )?;
+        let admitted = crate::core::launch_config::selected_providers(candidate_choice, candidate_models)?;
+        if board_connected {
+            let protected_role = if role == "default" {
+                "orchestrator"
+            } else {
+                "default"
+            };
+            let protected_label = if protected_role == "orchestrator" {
+                "Board"
+            } else {
+                "Chats"
+            };
+            let was_admitted = |list: &Option<Vec<String>>, provider: &str| {
+                list.as_ref().is_none_or(|providers| {
+                    providers
+                        .iter()
+                        .any(|allowed| allowed.eq_ignore_ascii_case(provider))
+                })
+            };
+            if let Some(previous_model) = effective_models
+                .get(protected_role)
+                .and_then(|value| text(Some(value)))
+            {
+                if let Some((provider, _)) = previous_model.split_once('/') {
+                    let before = was_admitted(&previously_admitted, provider);
+                    let after = was_admitted(&admitted, provider);
+                    if before && !after {
+                        return Err(crate::core::config::ConfigError::Invalid(format!(
+                            "Cannot save this model because it would disable the {protected_label} model provider"
+                        )));
+                    }
+                }
+            }
+        }
         let selected_provider = saved_selector.split_once('/').map(|(provider, _)| provider);
         if selected_provider.is_some_and(|provider| {
             admitted.as_ref().is_some_and(|providers| {
@@ -371,34 +420,6 @@ fn present((mut row, &(key, description, editable)): (Mapping, &(&str, &str, boo
     row.insert("changed".into(), Value::Bool(changed));
     row.insert("description".into(), Value::String(description.into()));
     Value::Mapping(row)
-}
-
-fn as_mapping(value: &Value) -> Option<&Mapping> {
-    if let Value::Mapping(map) = value {
-        Some(map)
-    } else {
-        None
-    }
-}
-
-fn mapping<'a>(parent: &'a Mapping, key: &str) -> Option<&'a Mapping> {
-    parent.get(key).and_then(as_mapping)
-}
-
-fn sequence(value: Option<&Value>) -> Option<&[Value]> {
-    if let Some(Value::Sequence(items)) = value {
-        Some(items)
-    } else {
-        None
-    }
-}
-
-fn text(value: Option<&Value>) -> Option<&str> {
-    if let Some(Value::String(value)) = value {
-        Some(value)
-    } else {
-        None
-    }
 }
 
 fn visible(value: &Value) -> bool {

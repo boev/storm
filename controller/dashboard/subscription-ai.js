@@ -22,29 +22,19 @@
     return {selector: value, effort: null};
   }
 
-  function options(snapshot, currentSelectors = []) {
-    const signedIn = new Set((Array.isArray(snapshot?.providers) ? snapshot.providers : [])
-      .filter(provider => provider?.auth_status === 'signed in')
-      .map(provider => provider.provider));
-    const hasProviderStatus = Array.isArray(snapshot?.providers);
-    const current = new Set((Array.isArray(currentSelectors) ? currentSelectors : [currentSelectors])
-      .map(selector => splitEffort(selector).selector));
-    const selectors = new Set((Array.isArray(snapshot?.models) ? snapshot.models : [])
-      .map(model => model?.selector).filter(selector => typeof selector === 'string'));
+  function options(snapshot) {
     const subscription = (Array.isArray(snapshot?.models) ? snapshot.models : [])
       .filter(model => typeof model?.selector === 'string' && typeof model?.provider === 'string')
-      .filter(model => !hasProviderStatus || signedIn.has(model.provider))
-      .filter(model => !/^(.*)-[0-9]{8}$/.test(model.selector) || !selectors.has(model.selector.replace(/-[0-9]{8}$/, '')) || current.has(model.selector))
       .map(model => ({
         group: 'Subscription',
         selector: model.selector,
         name: typeof model.name === 'string' ? model.name : model.selector,
         provider: model.provider,
-        efforts: Array.isArray(model.efforts) ? model.efforts.filter(level => effortLevels.has(level)) : []
+        efforts: Array.isArray(model.efforts) ? model.efforts : []
       }));
     const local = (Array.isArray(snapshot?.local_models) ? snapshot.local_models : [])
       .map(model => typeof model === 'string' ? {selector: model, name: model, id: model} : model)
-      .filter(model => typeof model?.selector === 'string' && model.selector.startsWith('llama.cpp/'))
+      .filter(model => typeof model?.selector === 'string')
       .map(model => ({
         group: 'Local',
         selector: model.selector,

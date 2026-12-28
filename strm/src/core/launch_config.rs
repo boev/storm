@@ -1,7 +1,7 @@
 use super::{
     config::{self, ConfigError},
     config_format,
-    yaml::{Mapping, Value},
+    yaml::{as_mapping, as_sequence, mapping, text, Mapping, Value},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -267,7 +267,9 @@ fn apply_model_scope(
     } else if models.keys().next().is_some() {
         overlay.insert("enabledModels".into(), Value::Sequence(Vec::new()));
     }
-    let mut disabled = sequence(overlay.get("disabledProviders"))
+    let mut disabled = overlay
+        .get("disabledProviders")
+        .and_then(as_sequence)
         .unwrap_or_default()
         .to_vec();
     for provider in scope.disallowed {
@@ -309,7 +311,11 @@ pub(crate) fn local_base_url_from_mapping(
         return Ok(None);
     }
     let mut addresses = BTreeSet::new();
-    for row in sequence(profile.get("local_ai")).unwrap_or_default() {
+    for row in profile
+        .get("local_ai")
+        .and_then(as_sequence)
+        .unwrap_or_default()
+    {
         let Some(row) = as_mapping(row) else { continue };
         let (Some(model), Some(url)) = (text(row.get("model")), text(row.get("url"))) else {
             continue;
@@ -454,7 +460,7 @@ fn merge_disabled(overlay: &mut Mapping, key: &str, native: Option<&Value>) {
 }
 
 fn append_unique(target: &mut Vec<Value>, source: Option<&Value>) {
-    if let Some(values) = sequence(source) {
+    if let Some(values) = source.and_then(as_sequence) {
         for value in values {
             if !target.contains(value) {
                 target.push(value.clone());
@@ -557,7 +563,9 @@ fn apply_dictation(overlay: &mut Mapping, models: &Mapping) {
 
 fn apply_skill_directories(overlay: &mut Mapping, inputs: &Inputs) {
     let mut skills = mapping(overlay, "skills").cloned().unwrap_or_default();
-    let mut directories = sequence(skills.get("customDirectories"))
+    let mut directories = skills
+        .get("customDirectories")
+        .and_then(as_sequence)
         .unwrap_or_default()
         .to_vec();
     let original = directories.clone();
@@ -581,7 +589,9 @@ fn theme(profile: &Mapping) -> Result<Value, ConfigError> {
     };
     let colors =
         mapping(&theme, "colors").ok_or_else(|| config::invalid("invalid packaged dusk colors"))?;
-    let stops = sequence(theme.get("gradient"))
+    let stops = theme
+        .get("gradient")
+        .and_then(as_sequence)
         .ok_or_else(|| config::invalid("invalid packaged dusk gradient"))?;
     let gradient = stops
         .iter()
@@ -677,34 +687,6 @@ fn indent(output: &mut String, depth: usize) {
     }
 }
 
-fn as_mapping(value: &Value) -> Option<&Mapping> {
-    if let Value::Mapping(map) = value {
-        Some(map)
-    } else {
-        None
-    }
-}
-
-fn mapping<'a>(parent: &'a Mapping, key: &str) -> Option<&'a Mapping> {
-    parent.get(key).and_then(as_mapping)
-}
-
-fn sequence(value: Option<&Value>) -> Option<&[Value]> {
-    if let Some(Value::Sequence(items)) = value {
-        Some(items)
-    } else {
-        None
-    }
-}
-
-fn text(value: Option<&Value>) -> Option<&str> {
-    if let Some(Value::String(text)) = value {
-        Some(text)
-    } else {
-        None
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -736,7 +718,10 @@ mod tests {
         let overlay = as_mapping(&overlay).unwrap();
         let expected = parsed(r#"["anthropic/*", "openai-codex/*"]"#);
         assert_eq!(overlay.get("enabledModels"), Some(&expected));
-        let blocked = sequence(overlay.get("disabledProviders")).unwrap();
+        let blocked = overlay
+            .get("disabledProviders")
+            .and_then(as_sequence)
+            .unwrap();
         for name in [
             "native-blocked",
             "storm-blocked",
@@ -800,7 +785,10 @@ mod tests {
         assert!(!overlay.contains_key("enabledModels"));
         let roles = mapping(overlay, "modelRoles").unwrap();
         assert_eq!(roles.keys().count(), 2, "only web and dictation are set");
-        let blocked = sequence(overlay.get("disabledProviders")).unwrap();
+        let blocked = overlay
+            .get("disabledProviders")
+            .and_then(as_sequence)
+            .unwrap();
         assert!(blocked.contains(&Value::String("zenmux".into())));
         assert!(!blocked.contains(&Value::String("anthropic".into())));
     }
@@ -927,10 +915,13 @@ models: {{default: llama.cpp/demo, coder: openai-codex/coder, reviewer: anthropi
             let Value::Mapping(overlay) = super::super::yaml::parse_bytes(&overlay).unwrap() else {
                 panic!("overlay must be a mapping");
             };
-            let disabled = sequence(overlay.get("disabledProviders")).unwrap_or_default();
+            let disabled = overlay
+                .get("disabledProviders")
+                .and_then(as_sequence)
+                .unwrap_or_default();
             assert!(!disabled.contains(&Value::String("llama.cpp".into())));
             if providers == "custom" {
-                let enabled = sequence(overlay.get("enabledModels")).unwrap();
+                let enabled = overlay.get("enabledModels").and_then(as_sequence).unwrap();
                 for provider in ["anthropic/*", "openai-codex/*", "llama.cpp/*"] {
                     assert!(enabled.contains(&Value::String(provider.into())));
                 }
@@ -976,7 +967,10 @@ models: {{default: llama.cpp/demo, coder: openai-codex/coder, reviewer: anthropi
         let overlay = super::super::yaml::parse_bytes(&overlay).unwrap();
         let overlay = as_mapping(&overlay).unwrap();
         assert_eq!(overlay.get("enabledModels"), Some(&parsed("[mistral/*]")));
-        let blocked = sequence(overlay.get("disabledProviders")).unwrap();
+        let blocked = overlay
+            .get("disabledProviders")
+            .and_then(as_sequence)
+            .unwrap();
         assert!(!blocked.contains(&Value::String("mistral".into())));
         assert!(blocked.contains(&Value::String("anthropic".into())));
         let roles = mapping(overlay, "modelRoles").unwrap();

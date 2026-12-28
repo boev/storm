@@ -67,11 +67,11 @@ fn serve(port: u16) -> io::Result<()> {
                     Ok(status) => serde_json::json!({"status": status}),
                     Err(_) => serde_json::json!({"error": "Update check unavailable"}),
                 },
-                _ => unreachable!(),
+                _ => serde_json::json!({"error":"Dashboard data unavailable"}),
             }
             .to_string()
         },
-        |key, value, workspace| {
+        |key, value, workspace, role| {
             if key == "main-model" {
                 let catalog = if value.starts_with("llama.cpp/") {
                     None
@@ -82,6 +82,7 @@ fn serve(port: u16) -> io::Result<()> {
                 dash::set_main_model(
                     &SystemFiles,
                     location(),
+                    role,
                     value,
                     catalog.as_ref().unwrap_or(&crate::core::yaml::Value::Null),
                 )?;
