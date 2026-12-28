@@ -1522,7 +1522,10 @@ globalThis.addEventListener('keydown', event => {
     event.preventDefault(); closeMenu(); search.focus(); search.select();
   }
 });
-globalThis.addEventListener('hashchange', routeFromHash);
+globalThis.addEventListener('hashchange', () => {
+  if (location.hash.startsWith('#code=')) location.reload();
+  else routeFromHash();
+});
 if (!location.hash) history.replaceState(null, '', `#${pageEntries[0][0]}`);
 routeFromHash();
 refresh();

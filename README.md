@@ -107,7 +107,7 @@ Choose **New session**. Use `/login` to connect your provider and `/model` to se
 
 ## Dashboard
 
-Run `strm dash`. Open `http://localhost:7876/` and paste the one-time code from the terminal.
+Run `strm dash`. It opens in your browser. Without one, or over SSH, open the printed link. The link works once.
 
 Open **Config** to review changes. Choose **Show all** to browse defaults.
 

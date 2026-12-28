@@ -66,16 +66,10 @@ fn start_dashboard(
             .ok_or_else(|| io::Error::other("missing dashboard output"))?,
     );
     output.read_line(&mut link)?;
-    let origin = link
+    let (origin, token) = link
         .trim_end()
-        .strip_suffix('/')
-        .ok_or_else(|| io::Error::other("missing dashboard root"))?;
-    let mut code = String::new();
-    output.read_line(&mut code)?;
-    let token = code
-        .trim_end()
-        .strip_prefix("One-time code: ")
-        .ok_or_else(|| io::Error::other("missing one-time code"))?;
+        .split_once("/#code=")
+        .ok_or_else(|| io::Error::other("missing dashboard link"))?;
     let port = origin
         .strip_prefix("http://localhost:")
         .ok_or_else(|| io::Error::other("not localhost"))?

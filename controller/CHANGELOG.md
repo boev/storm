@@ -1,6 +1,7 @@
 # Storm AI changelog
 
 ## Unreleased
+- **Dashboard.** `strm dash` opens in your browser and signs in by itself. Without a browser, or over SSH, it prints a link that works once.
 - **Local AI.** Monitor configured loopback model servers, live token rates and local hardware in the dashboard. Optional router model IDs are inspected without loading or waking models that are not loaded. Configure up to eight servers under `local_ai` in `storm.yml`.
 - **Subscription AI.** View signed-in provider status, plans, usage windows and model roles. Choose Chats and connected Board models separately; Board choices follow its model rules, and changes preserve the other role. Configured local models are available for Chats. Config groups Subscription AI, Local AI and All settings. `#usage` opens Subscription AI.
 - Releases before this one refuse local AI settings or a local main model; remove `local_ai` and select a subscription main model before going back.
@@ -36,7 +37,7 @@
 - **Humanless** can investigate alternatives and repeat checks while making progress. It still respects permissions and limits.
 - **Skills** now include two guides: `strm-setup` for everyday use and configuration, and `strm-playbook` for boards. The `trunk-based-dev` workflow remains available for landing cards. Update cards that name retired helper skills before running them.
 
-- **Dashboard** now runs at `http://localhost:7876/`. Paste the one-time code from `strm dash` instead of copying a long link. Use `--port` to choose another port.
+- **Dashboard** now runs at `http://localhost:7876/`. Use `--port` to choose another port.
 
 - **Auto session** follows one epic or the whole Ready queue from `strm ai` or `/auto` in a chat. Watch decisions, progress and the countdown in place. Press **M** for a still display.
 

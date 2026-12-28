@@ -1268,7 +1268,7 @@ try:
                 with (generation / "events.log").open("a") as log:
                     log.write(" submitted\n")
             elif response == "fixture:dashboard":
-                match = re.match(rb"http://localhost:(\d+)/\r?\nOne-time code: [0-9a-f]+\r?\n", transcript[index:])
+                match = re.match(rb"http://localhost:(\d+)/#code=[0-9a-f]+\r?\n", transcript[index:])
                 if not match:
                     break
                 port = int(match[1])
@@ -1276,7 +1276,7 @@ try:
                 try:
                     connection.request("GET", "/")
                     page = connection.getresponse()
-                    assert page.status == 200 and b"One-time code" in page.read()
+                    assert page.status == 200 and b"Link from" in page.read()
                 finally:
                     connection.close()
                 os.kill(child, signal.SIGTERM)
@@ -1293,7 +1293,7 @@ finally:
         os.kill(child, signal.SIGKILL)
         os.waitpid(child, 0)
     os.close(terminal)
-    sys.stdout.buffer.write(re.sub(rb"(One-time code: )[0-9a-f]*", rb"\1[redacted]", transcript))
+    sys.stdout.buffer.write(re.sub(rb"(#code=)[0-9a-f]*", rb"\1[redacted]", transcript))
 "#,
             ])
             .arg(selected_binary())

@@ -1,6 +1,8 @@
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::core::{config_format::flow, yaml::Value};
@@ -79,10 +81,15 @@ pub(crate) fn serve(
         format!("localhost:{port}")
     };
     let origin = format!("http://{host}");
+    // Browsers never send the part after `#`, and the page removes it at once.
+    let link = format!("{origin}/#code={login_token}");
     {
         let mut stdout = io::stdout().lock();
-        writeln!(stdout, "{origin}/\nOne-time code: {login_token}")?;
+        writeln!(stdout, "{link}")?;
         stdout.flush()?;
+    }
+    if io::stdout().is_terminal() && has_desktop(|name| std::env::var_os(name)) {
+        open_browser(link);
     }
     let mut styles = Vec::with_capacity(css.len() + THEME_CSS.len() + APP_CSS.len());
     styles.extend_from_slice(css);
@@ -122,6 +129,54 @@ pub(crate) fn serve(
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
     }
+}
+
+/// The process list shows the opened link to other users for a moment.
+fn same_user(stream: &TcpStream) -> bool {
+    let (Ok(client), Ok(server)) = (stream.peer_addr(), stream.local_addr()) else {
+        return false;
+    };
+    let connections: String = ["/proc/net/tcp", "/proc/net/tcp6"]
+        .iter()
+        .filter_map(|path| std::fs::read_to_string(path).ok())
+        .collect();
+    let user = rustix::process::geteuid().as_raw();
+    owned_by(&connections, client.port(), server.port(), user)
+}
+
+/// Both address families can hold the same pair of ports, so every match counts.
+fn owned_by(connections: &str, client: u16, server: u16, user: u32) -> bool {
+    let port = |address: &str| u16::from_str_radix(address.rsplit(':').next()?, 16).ok();
+    let mut owners = connections
+        .lines()
+        .filter_map(|line| {
+            let row: Vec<_> = line.split_whitespace().collect();
+            let established = row.get(3) == Some(&"01");
+            (established && port(row[1]) == Some(client) && port(row[2]) == Some(server))
+                .then(|| row.get(7).and_then(|owner| owner.parse().ok()))
+        })
+        .peekable();
+    owners.peek().is_some() && owners.all(|owner| owner == Some(user))
+}
+
+/// Over SSH a browser would open on the other computer, or not at all.
+fn has_desktop(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> bool {
+    let set = |name| env(name).is_some_and(|value| !value.is_empty());
+    (set("WAYLAND_DISPLAY") || set("DISPLAY")) && !set("SSH_CONNECTION")
+}
+
+/// The printed link stays the fallback, so a failure here is not an error.
+fn open_browser(link: String) {
+    std::thread::spawn(move || {
+        // Its own process group: Ctrl+C stops the dashboard, not the browser.
+        let _ = Command::new("xdg-open")
+            .arg(link)
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    });
 }
 
 fn random_token<const N: usize>() -> io::Result<String> {
@@ -413,6 +468,15 @@ fn handle(
             .unwrap_or("");
         let valid =
             fields.len() == 1 && !login_token.is_empty() && constant_eq(submitted, login_token);
+        if !same_user(stream) {
+            return response(
+                stream,
+                403,
+                "application/json",
+                br#"{"error":"dashboard belongs to another user"}"#,
+                None,
+            );
+        }
         if !valid {
             return response(
                 stream,
@@ -745,4 +809,39 @@ fn response(
         stream.write_all(body)?;
     }
     stream.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{has_desktop, owned_by};
+
+    #[test]
+    fn only_the_same_user_can_sign_in() {
+        let row = |owner| format!("0: 0100007F:C350 0100007F:1EC4 01 0:0 00:0 0 {owner} 0 1\n");
+        let own = row(1000);
+        assert!(owned_by(&own, 0xC350, 0x1EC4, 1000));
+        assert!(!owned_by(&own, 0xC350, 0x1EC4, 1001));
+        assert!(!owned_by(&own, 0xC351, 0x1EC4, 1000));
+        assert!(!owned_by(&(own + &row(1001)), 0xC350, 0x1EC4, 1000));
+        assert!(!owned_by("", 0xC350, 0x1EC4, 1000));
+    }
+
+    #[test]
+    fn a_browser_opens_only_on_a_local_desktop() {
+        let desktop = |set: &[(&str, &str)]| {
+            has_desktop(|name| {
+                set.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| value.into())
+            })
+        };
+        assert!(desktop(&[("WAYLAND_DISPLAY", "wayland-0")]));
+        assert!(desktop(&[("DISPLAY", ":0")]));
+        assert!(!desktop(&[]));
+        assert!(!desktop(&[("DISPLAY", "")]));
+        assert!(!desktop(&[
+            ("DISPLAY", ":10"),
+            ("SSH_CONNECTION", "a b c d")
+        ]));
+    }
 }
