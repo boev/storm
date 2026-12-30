@@ -120,8 +120,10 @@ fn inspect(server: Server) -> serde_json::Value {
         }
     } else {
         let health = get(&server.url, "/health", deadline);
-        state = match health.as_ref().map(|(status, _)| *status) {
-            Some(503) => "loading",
+        state = match health {
+            Some((503, _)) => "loading",
+            // Basalt and Caldera answer 200 while loading, and asking them for more can start the load again.
+            Some((_, body)) if is_loading(&body) => "loading",
             Some(_) => "running",
             None => "not running",
         };
@@ -140,6 +142,11 @@ fn inspect(server: Server) -> serde_json::Value {
     serde_json::json!({"name": server.name, "url": server.url, "runs_on": server.runs_on, "state": state,
         "model": model, "context": context, "writing_average": metrics.writing_average,
         "reading_speed": metrics.reading_speed, "tokens_written": metrics.tokens_written, "writing": writing})
+}
+
+fn is_loading(health: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(health)
+        .is_ok_and(|health| health["loading"] == true)
 }
 
 struct RouterModel {
@@ -268,33 +275,27 @@ fn parse_metrics(bytes: &[u8]) -> Metrics {
         else {
             continue;
         };
-        match key.split('{').next().unwrap_or(key) {
-            "llamacpp:tokens_predicted_seconds_total"
-            | "llamacpp:prompt_seconds_total"
-            | "llamacpp:tokens_predicted_total"
-            | "llamacpp:prompt_tokens_total"
-            | "llamacpp:requests_processing" => {
-                values.insert(key.split('{').next().unwrap_or(key), value);
+        // llama.cpp, then Basalt and Caldera. The latter count tokens from their cache as read.
+        let name = match key.split('{').next().unwrap_or(key) {
+            "llamacpp:tokens_predicted_total" | "basalt_generation_tokens_total" => "written",
+            "llamacpp:tokens_predicted_seconds_total" | "basalt_decode_seconds_total" => {
+                "write_seconds"
             }
-            _ => {}
-        }
+            "llamacpp:prompt_tokens_total" | "basalt_prompt_tokens_total" => "read",
+            "basalt_prefix_cache_hit_tokens_total" => "cached",
+            "llamacpp:prompt_seconds_total" | "basalt_prompt_seconds_total" => "read_seconds",
+            "llamacpp:requests_processing" | "basalt_requests_running" => "requests",
+            _ => continue,
+        };
+        values.insert(name, value);
     }
-    result.tokens_written = values
-        .get("llamacpp:tokens_predicted_total")
-        .map(|value| *value as u64);
-
-    result.requests_processing = values
-        .get("llamacpp:requests_processing")
-        .map(|value| *value as u64);
-
-    result.writing_average = ratio(
-        values.get("llamacpp:tokens_predicted_total"),
-        values.get("llamacpp:tokens_predicted_seconds_total"),
-    );
-    result.reading_speed = ratio(
-        values.get("llamacpp:prompt_tokens_total"),
-        values.get("llamacpp:prompt_seconds_total"),
-    );
+    result.tokens_written = values.get("written").map(|value| *value as u64);
+    result.requests_processing = values.get("requests").map(|value| *value as u64);
+    result.writing_average = ratio(values.get("written"), values.get("write_seconds"));
+    let read = values
+        .get("read")
+        .map(|read| (read - values.get("cached").copied().unwrap_or(0.0)).max(0.0));
+    result.reading_speed = ratio(read.as_ref(), values.get("read_seconds"));
     result
 }
 fn ratio(numerator: Option<&f64>, denominator: Option<&f64>) -> Option<f64> {
@@ -315,6 +316,13 @@ fn parse_slots(bytes: &[u8]) -> Option<Vec<serde_json::Value>> {
             .filter_map(|slot| {
                 if !slot.get("is_processing")?.as_bool()? {
                     return None;
+                }
+                // Basalt and Caldera name no task; the start time tells one answer from the next.
+                if let Some(tokens) = slot.get("generated").and_then(serde_json::Value::as_u64) {
+                    let started = slot.get("started")?.as_f64()?;
+                    return Some(
+                        serde_json::json!({"task": (started * 1000.0) as u64, "tokens": tokens}),
+                    );
                 }
                 let task = slot.get("id_task")?.as_u64()?;
                 let next = slot.get("next_token")?;
@@ -605,6 +613,35 @@ mod tests {
         assert_eq!(result["model"], "private.gguf");
         assert_eq!(result["writing"], serde_json::json!([]));
     }
+    #[test]
+    fn a_loading_basalt_server_gets_no_further_request() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let thread = std::thread::spawn(move || {
+            let (mut stream, _) = accept_with_timeout(&listener);
+            let _ = stream.read(&mut [0; 512]);
+            let body = r#"{"status":"ok","loaded":false,"loading":true,"percent":42}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            drop(stream);
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(listener.accept().is_err(), "a second request was sent");
+        });
+        let result = inspect(Server {
+            name: "loading".into(),
+            url: format!("http://{address}"),
+            runs_on: "gpu".into(),
+            model: None,
+        });
+        assert_eq!(result["state"], "loading");
+        thread.join().unwrap();
+    }
+
     #[test]
     fn empty_slots_during_active_requests_are_unknown() {
         assert!(active_slots(b"[]").is_none());
@@ -940,6 +977,31 @@ mod tests {
             ]
         );
     }
+    #[test]
+    fn reads_basalt_metrics_and_slots() {
+        let metrics = parse_metrics(
+            br#"basalt_requests_running{model_name="main"} 1
+basalt_prompt_tokens_total{model_name="main"} 900
+basalt_prefix_cache_hit_tokens_total{model_name="main"} 400
+basalt_generation_tokens_total{model_name="main"} 600
+basalt_prompt_seconds_total{model_name="main"} 0.5
+basalt_decode_seconds_total{model_name="main"} 3
+"#,
+        );
+        assert_eq!(metrics.requests_processing, Some(1));
+        assert_eq!(metrics.reading_speed, Some(1000.0));
+        assert_eq!(metrics.writing_average, Some(200.0));
+        assert_eq!(metrics.tokens_written, Some(600));
+        assert_eq!(
+            parse_slots(
+                br#"[{"is_processing":true,"generated":592,"started":1798642094.5,"tok_s":191.3},{"is_processing":false,"generated":0,"started":null}]"#
+            ),
+            Some(vec![
+                serde_json::json!({"task":1798642094500u64,"tokens":592})
+            ])
+        );
+    }
+
     #[test]
     fn parses_llama_metrics_and_missing_system_files_are_unknown() {
         let metrics = parse_metrics(
